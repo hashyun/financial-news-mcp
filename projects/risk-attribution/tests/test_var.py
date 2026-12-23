@@ -29,14 +29,102 @@ def test_all_methods_agree_on_large_iid_normal_sample(normal_returns, level):
     assert es / sig_next == pytest.approx(stats.norm.pdf(z) / (1 - level), rel=0.08)
 
 
-def test_cornish_fisher_reduces_to_normal_and_es_matches_numeric_integral():
+def test_old_cf_tail_average_reduces_to_normal_and_matches_numeric_integral():
+    """The pre-v2 ES (tail average of the CF quantile function), kept as ``cf_tail_average``."""
     z = stats.norm.ppf(0.99)
     assert v.cornish_fisher_quantile(z, 0.0, 0.0) == z
-    assert v.cornish_fisher_es_multiplier(z, 0.99, 0.0, 0.0) == pytest.approx(stats.norm.pdf(z) / 0.01)
+    assert v.cf_quantile_tail_average_multiplier(z, 0.99, 0.0, 0.0) == pytest.approx(stats.norm.pdf(z) / 0.01)
     for level, s, k in ((0.99, 0.5, 2.0), (0.975, -0.3, 1.0), (0.95, 0.8, 3.0)):
         a = stats.norm.ppf(level)
         num, _ = integrate.quad(lambda x: v.cornish_fisher_quantile(x, s, k) * stats.norm.pdf(x), a, np.inf)
-        assert v.cornish_fisher_es_multiplier(a, level, s, k) == pytest.approx(num / (1 - level), rel=1e-7)
+        assert v.cf_quantile_tail_average_multiplier(a, level, s, k) == pytest.approx(num / (1 - level), rel=1e-7)
+
+
+def _bpc_ipower(power: int, h: float) -> float:
+    """I^q of Boudt, Peterson & Croux (2008), transcribed term by term from the paper's definition
+    (even q: sum over i of prod(2j)/prod(2j) h^(2i) phi(h) + prod(2j) phi(h); odd q: the analogue with
+    odd numbers and -prod(2j+1) Phi(h)). Written independently of the package code."""
+    full = 1.0
+    if power % 2 == 0:
+        half = power // 2
+        for j in range(1, half + 1):
+            full *= 2 * j
+        total = full * stats.norm.pdf(h)
+        for i in range(1, half + 1):
+            prod = 1.0
+            for j in range(1, i + 1):
+                prod *= 2 * j
+            total += full / prod * h ** (2 * i) * stats.norm.pdf(h)
+        return total
+    half = (power - 1) // 2
+    for j in range(half + 1):
+        full *= 2 * j + 1
+    total = -full * stats.norm.cdf(h)
+    for i in range(half + 1):
+        prod = 1.0
+        for j in range(i + 1):
+            prod *= 2 * j + 1
+        total += full / prod * h ** (2 * i + 1) * stats.norm.pdf(h)
+    return total
+
+
+def _bpc_mes_returns(alpha: float, skew: float, exkurt: float) -> float:
+    """-E_G[z | z <= g_alpha] in the paper's own convention: returns, left tail, alpha = tail probability."""
+    z = stats.norm.ppf(alpha)
+    h = z + (z ** 2 - 1) * skew / 6 + (z ** 3 - 3 * z) * exkurt / 24 - (2 * z ** 3 - 5 * z) * skew ** 2 / 36
+    phi = stats.norm.pdf(h)
+    e = phi
+    e += exkurt / 24 * (_bpc_ipower(4, h) - 6 * _bpc_ipower(2, h) + 3 * phi)
+    e += skew / 6 * (_bpc_ipower(3, h) - 3 * _bpc_ipower(1, h))
+    e += skew ** 2 / 72 * (_bpc_ipower(6, h) - 15 * _bpc_ipower(4, h) + 45 * _bpc_ipower(2, h) - 15 * phi)
+    return e / alpha
+
+
+@pytest.mark.parametrize("level,s,k", [(0.99, 0.5, 2.0), (0.975, -0.3, 1.0), (0.95, 0.8, 3.0), (0.99, 0.0, 0.0),
+                                       (0.975, 1.2, 6.0)])
+def test_modified_es_is_boudt_peterson_croux(level, s, k):
+    z = stats.norm.ppf(level)
+    got = float(v.modified_es_multiplier(z, level, s, k, operational=False))
+    # (1) the paper's formula in returns convention: loss skewness s <-> return skewness -s
+    assert got == pytest.approx(_bpc_mes_returns(1 - level, -s, k), rel=1e-10)
+    # (2) what the formula means: mean of the Edgeworth density beyond the CF quantile over the tail probability
+    g = v.cornish_fisher_quantile(z, s, k)
+    dens = lambda x: stats.norm.pdf(x) * (1 + s / 6 * (x ** 3 - 3 * x) + k / 24 * (x ** 4 - 6 * x ** 2 + 3)  # noqa: E731
+                                          + s ** 2 / 72 * (x ** 6 - 15 * x ** 4 + 45 * x ** 2 - 15))
+    num, _ = integrate.quad(lambda x: x * dens(x), g, np.inf)
+    assert got == pytest.approx(num / (1 - level), rel=1e-8)
+
+
+def test_modified_es_reduces_to_normal_is_floored_and_differs_from_old():
+    z = stats.norm.ppf(0.975)
+    assert float(v.modified_es_multiplier(z, 0.975, 0.0, 0.0)) == pytest.approx(stats.norm.pdf(z) / 0.025)
+    # the Edgeworth tail mean is not guaranteed to exceed the CF quantile (here: thin-tailed losses at 99%);
+    # the operational floor keeps ES >= VaR
+    z99, s, k = stats.norm.ppf(0.99), -0.5, 0.5
+    g = v.cornish_fisher_quantile(z99, s, k)
+    raw = float(v.modified_es_multiplier(z99, 0.99, s, k, operational=False))
+    assert raw < g and float(v.modified_es_multiplier(z99, 0.99, s, k)) == pytest.approx(g)
+    # vectorised over skewness / kurtosis, as the rolling backtest needs
+    arr = v.modified_es_multiplier(z, 0.975, np.array([0.0, 0.5]), np.array([0.0, 2.0]))
+    assert arr.shape == (2,) and arr[0] == pytest.approx(stats.norm.pdf(z) / 0.025)
+    # same VaR, different ES between the two definitions on a skewed, fat-tailed sample
+    r = -(np.random.default_rng(3).gamma(2.0, 1.0, 50_000) - 2.0) * 0.01
+    new, old = v.var_es(r, 0.99, "cornish_fisher"), v.var_es(r, 0.99, "cf_tail_average")
+    assert new[0] == pytest.approx(old[0]) and new[1] != pytest.approx(old[1], rel=1e-3)
+    assert new[1] > new[0] and "cf_tail_average" not in v.METHODS and "cf_tail_average" in v.METHOD_LABELS
+
+
+def test_cornish_fisher_domain_note_branch():
+    rng = np.random.default_rng(0)
+    calm = rng.normal(0.0, 0.01, 500)
+    assert v.cornish_fisher_domain_note(calm) is None
+    crash = calm.copy()
+    crash[250] = -0.25                                         # one 25-sigma day: kurtosis far outside the domain
+    note = v.cornish_fisher_domain_note(crash)
+    assert note is not None and "단조" in note and "Maillard" in note
+    sk, ku = stats.skew(-crash), stats.kurtosis(-crash)
+    assert not v.cornish_fisher_valid(sk, ku)
+    assert f"{sk:.2f}" in note and f"{ku:.2f}" in note         # the numbers that triggered it are shown
 
 
 def test_cornish_fisher_fatter_left_tail_raises_var():

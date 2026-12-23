@@ -10,7 +10,8 @@ from scipy import stats
 from .decomposition import tail_weights
 
 METHODS = ["historical", "normal", "cornish_fisher", "fhs"]
-METHOD_LABELS = {"historical": "역사적", "normal": "정규 모수", "cornish_fisher": "Cornish-Fisher", "fhs": "FHS(EWMA)"}
+METHOD_LABELS = {"historical": "역사적", "normal": "정규 모수", "cornish_fisher": "수정 (CF·BPC)", "fhs": "FHS(EWMA)",
+                 "cf_tail_average": "CF 분위수 꼬리평균 (구식)"}
 
 
 def historical_var_es(returns, level: float) -> tuple[float, float]:
@@ -33,18 +34,52 @@ def cornish_fisher_quantile(z: float, skew: float, exkurt: float) -> float:
     return z + (z ** 2 - 1) * skew / 6 + (z ** 3 - 3 * z) * exkurt / 24 - (2 * z ** 3 - 5 * z) * skew ** 2 / 36
 
 
-def cornish_fisher_es_multiplier(z: float, level: float, skew: float, exkurt: float) -> float:
-    """E[z_cf(Z) | Z > z] for standard normal Z, i.e. the tail average of the CF quantile function.
+def cf_quantile_tail_average_multiplier(z, level: float, skew, exkurt):
+    """OLD, non-standard ES multiplier kept for comparison: E[z_cf(Z) | Z > z] for standard normal Z,
+    i.e. the tail average of the Cornish-Fisher *quantile function*.
 
     Integrating the polynomial against phi with int_a^inf z phi = phi(a),
     int z^2 phi = a phi(a) + 1 - Phi(a), int z^3 phi = (a^2 + 2) phi(a) gives
       phi(a)/(1-alpha) * [1 + a S/6 + (a^2-1) K/24 - (2a^2-1) S^2/36].
-    This is the ES implied by the CF quantile; it is close to but not the same
-    formula as the Edgeworth-based "modified ES" of Boudt, Peterson & Croux (2008).
+    This is internally consistent with the CF quantile but it is not the "modified ES"
+    used in the literature; the report uses ``modified_es_multiplier`` instead.
     """
     return stats.norm.pdf(z) / (1.0 - level) * (
         1 + z * skew / 6 + (z ** 2 - 1) * exkurt / 24 - (2 * z ** 2 - 1) * skew ** 2 / 36
     )
+
+
+def _upper_moments(g, nmax: int = 7) -> list:
+    """U_n(g) = int_g^inf z^n phi(z) dz for n = 0..nmax, by parts:
+    U_0 = 1 - Phi(g), U_1 = phi(g), U_n = g^(n-1) phi(g) + (n-1) U_(n-2)."""
+    g = np.asarray(g, float)
+    pdf = stats.norm.pdf(g)
+    U = [stats.norm.sf(g), pdf]
+    for n in range(2, nmax + 1):
+        U.append(g ** (n - 1) * pdf + (n - 1) * U[n - 2])
+    return U
+
+
+def modified_es_multiplier(z, level: float, skew, exkurt, operational: bool = True):
+    """Modified ES multiplier of Boudt, Peterson & Croux (2008), "Estimation and decomposition of
+    downside risk for portfolios with non-normal returns", J. Risk 11(2), eq. for mES.
+
+    The standardised loss is given the second-order Edgeworth density
+      g(x) = phi(x) [1 + S/6 He3(x) + K/24 He4(x) + S^2/72 He6(x)],
+      He3 = x^3-3x, He4 = x^4-6x^2+3, He6 = x^6-15x^4+45x^2-15,
+    and ES is the mean of x beyond the Cornish-Fisher quantile g_a, divided by the nominal tail
+    probability 1-alpha:
+      E = [U1 + S/6 (U4 - 3U2) + K/24 (U5 - 6U3 + 3U1) + S^2/72 (U7 - 15U5 + 45U3 - 15U1)] / (1-alpha),
+    with U_n = int_{g_a}^inf x^n phi(x) dx. In the paper's notation (returns, left tail, h = -g_a)
+    U_(q+1) is their I^q up to sign, so this is the same expression written for losses.
+    ``operational=True`` floors the result at the CF quantile so that ES >= VaR, which the
+    Edgeworth approximation does not guarantee for large skewness/kurtosis.
+    """
+    g = cornish_fisher_quantile(z, skew, exkurt)
+    U = _upper_moments(g)
+    e = (U[1] + skew / 6 * (U[4] - 3 * U[2]) + exkurt / 24 * (U[5] - 6 * U[3] + 3 * U[1])
+         + skew ** 2 / 72 * (U[7] - 15 * U[5] + 45 * U[3] - 15 * U[1])) / (1.0 - level)
+    return np.maximum(e, g) if operational else e
 
 
 def cornish_fisher_valid(skew: float, exkurt: float) -> bool:
@@ -53,14 +88,37 @@ def cornish_fisher_valid(skew: float, exkurt: float) -> bool:
     return bool(skew ** 2 / 9 - 4 * (exkurt / 8 - skew ** 2 / 6) * (1 - exkurt / 8 + 5 * skew ** 2 / 36) <= 0)
 
 
-def cornish_fisher_var_es(returns, level: float) -> tuple[float, float]:
-    """Cornish-Fisher VaR/ES on the loss distribution (skewness sign flipped relative to returns)."""
+def cornish_fisher_domain_note(returns) -> str | None:
+    """Warning text when the sample skewness/kurtosis of the losses fall outside the domain where the
+    Cornish-Fisher quantile is monotone; ``None`` inside the domain."""
     losses = -np.asarray(returns, float)
-    mu, sd = losses.mean(), losses.std(ddof=1)
-    s, k = stats.skew(losses), stats.kurtosis(losses)
+    sk, ku = float(stats.skew(losses)), float(stats.kurtosis(losses))
+    if cornish_fisher_valid(sk, ku):
+        return None
+    return (f"수정 VaR/ES (Cornish-Fisher): 손실 왜도 {sk:.2f}, 초과첨도 {ku:.2f} 가 전개식이 단조인 영역 밖이다. "
+            "이 행의 수치는 참고용으로도 믿기 어렵다 (Maillard 2012)")
+
+
+def _loss_moments(returns):
+    losses = -np.asarray(returns, float)
+    return losses.mean(), losses.std(ddof=1), stats.skew(losses), stats.kurtosis(losses)
+
+
+def cornish_fisher_var_es(returns, level: float) -> tuple[float, float]:
+    """Modified VaR (Cornish-Fisher quantile; Zangari 1996) and modified ES (Boudt, Peterson & Croux 2008)
+    on the loss distribution (skewness sign flipped relative to returns)."""
+    mu, sd, s, k = _loss_moments(returns)
     z = stats.norm.ppf(level)
     return (float(mu + sd * cornish_fisher_quantile(z, s, k)),
-            float(mu + sd * cornish_fisher_es_multiplier(z, level, s, k)))
+            float(mu + sd * modified_es_multiplier(z, level, s, k)))
+
+
+def cf_tail_average_var_es(returns, level: float) -> tuple[float, float]:
+    """Same modified VaR, with the OLD tail-average-of-the-quantile ES (see cf_quantile_tail_average_multiplier)."""
+    mu, sd, s, k = _loss_moments(returns)
+    z = stats.norm.ppf(level)
+    return (float(mu + sd * cornish_fisher_quantile(z, s, k)),
+            float(mu + sd * cf_quantile_tail_average_multiplier(z, level, s, k)))
 
 
 def ewma_vol(returns, lam: float = 0.94, init_window: int = 20) -> np.ndarray:
@@ -90,7 +148,8 @@ def fhs_var_es(returns, level: float, lam: float = 0.94) -> tuple[float, float]:
     return historical_var_es(r / sig[:-1] * sig[-1], level)
 
 
-_FUNCS = {"historical": historical_var_es, "normal": normal_var_es, "cornish_fisher": cornish_fisher_var_es}
+_FUNCS = {"historical": historical_var_es, "normal": normal_var_es, "cornish_fisher": cornish_fisher_var_es,
+          "cf_tail_average": cf_tail_average_var_es}
 
 
 def var_es(returns, level: float, method: str, lam: float = 0.94) -> tuple[float, float]:
@@ -138,7 +197,7 @@ def rolling_forecasts(returns: pd.Series, level: float, window: int, method: str
         elif method == "cornish_fisher":
             s, k = stats.skew(-win, axis=1), stats.kurtosis(-win, axis=1)
             var = mu + sd * cornish_fisher_quantile(z, s, k)
-            es = mu + sd * cornish_fisher_es_multiplier(z, level, s, k)
+            es = mu + sd * modified_es_multiplier(z, level, s, k)
         else:
             raise ValueError(f"unknown method: {method!r}")
     return pd.DataFrame({"var": var, "es": es, "loss": -r[window:]}, index=returns.index[window:])

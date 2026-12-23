@@ -4,8 +4,8 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "risk-attribution"
-version = "0.1.0"
-description = "Concentrated equity portfolio risk attribution: exposure, factor regression, Euler risk decomposition, VaR/ES, backtesting, stress"
+version = "0.2.0"
+description = "Concentrated portfolio risk attribution: Euler risk decomposition, VaR/ES with backtests, what-if trades, hedge sizing, FX split, drawdown risk"
 readme = "README.md"
 requires-python = ">=3.10"
 dependencies = [
