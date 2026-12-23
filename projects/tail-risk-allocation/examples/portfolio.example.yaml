@@ -1,0 +1,32 @@
+# 예시 파일이다. 종목과 금액은 전부 지어낸 것이다.
+# 실제 보유 내역은 이 파일을 portfolio.local.yaml 로 복사해서 적는다 (gitignore 됨, 커밋 금지).
+#
+# ticker     : 실데이터 실행 때 쓰는 티커 (Yahoo 표기 예: 069500.KS). CASH 는 수익률 0 으로 처리.
+# value      : 평가금액 (base_currency 기준). 합이 1 인 비중을 적어도 된다.
+# demo_asset : --demo 실행 때 대신 쓰는 합성 자산 이름
+#              (KR_EQ, US_EQ, KR_BOND, US_BOND, GOLD, KR_STOCK). 실데이터 실행에는 쓰이지 않는다.
+base_currency: KRW
+holdings:
+  - name: 국내 대형주 ETF
+    ticker: 069500.KS
+    value: 14000000
+    demo_asset: KR_EQ
+  - name: 국내 개별주 A
+    ticker: 005930.KS
+    value: 11000000
+    demo_asset: KR_STOCK
+  - name: 미국 주식 ETF
+    ticker: 360750.KS
+    value: 8000000
+    demo_asset: US_EQ
+  - name: 국고채 10년 ETF
+    ticker: 148070.KS
+    value: 5000000
+    demo_asset: KR_BOND
+  - name: 금 ETF
+    ticker: 132030.KS
+    value: 2000000
+    demo_asset: GOLD
+  - name: 현금
+    ticker: CASH
+    value: 3000000

@@ -1,0 +1,48 @@
+# 설정 예시. 적지 않은 항목은 src/tail_risk_allocation/config.py 의 기본값을 쓴다.
+# 실행: python -m tail_risk_allocation report --config examples/config.example.yaml
+data:
+  source: yahoo            # yahoo | fdr | csv | synthetic
+  start: "2005-01-01"
+  cache_dir: data
+  # path: data/prices.csv  # source: csv 일 때. 첫 열 날짜, 나머지 열은 ticker 또는 name
+  assets:                  # class 는 60/40 기준선에만 쓰인다 (equity | bond | alt)
+    - {name: KOSPI, ticker: "^KS11", class: equity}
+    - {name: SP500, ticker: "^GSPC", class: equity}
+    - {name: UST_7_10Y, ticker: IEF, class: bond}
+    - {name: UST_20Y, ticker: TLT, class: bond}
+    - {name: GOLD, ticker: GLD, class: alt}
+    # 원화 채권을 넣으려면 (상장일이 늦어 표본이 짧아진다):
+    # - {name: KTB_10Y, ticker: "148070.KS", class: bond}
+
+epu:
+  source: fred             # fred | csv
+  series: USEPUINDXD       # 미국 일별. 미국 월별 USEPUINDXM, 한국 월별 KOREAEPUINDXM
+  # 한국 EPU 를 파일로 쓸 때: policyuncertainty.com 에서 받은 파일 경로
+  # source: csv
+  # path: data/Korea_Policy_Uncertainty_Data.xlsx
+  smooth_days: 21          # 일별 지수의 후행 이동평균 길이
+  lag_days: 1              # t일 국면은 t-1일까지의 값으로 정한다
+
+regimes:
+  quantiles: [0.5, 0.8]
+  names: [calm, elevated, stress]
+
+evt:
+  levels: [0.99, 0.995]
+  threshold_method: stability   # stability | quantile
+  threshold_quantile: 0.90
+  threshold_min_exceedances: 100  # 후보 임계값이 전체 표본에서 남겨야 하는 초과 관측 수
+  min_exceedances: 25             # 국면별 최소 초과 관측 수 (모자라면 전체 표본 모수를 빌려 쓴다)
+  lr_bootstrap: 200
+  vol_model: garch              # 조건부 EVT 표에 쓰는 변동성 필터 (garch | ewma)
+
+allocation:
+  level: 0.975
+  lower: 0.0
+  upper: 0.40                   # min-CVaR 자산별 상한
+  # budgets: {KOSPI: 0.3, SP500: 0.3, UST_7_10Y: 0.15, UST_20Y: 0.15, GOLD: 0.1}
+
+backtest:
+  window: 1000
+  step: 21
+  levels: [0.99, 0.995]
