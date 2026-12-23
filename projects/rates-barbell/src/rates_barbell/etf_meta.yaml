@@ -1,0 +1,93 @@
+# 채권 ETF 메타데이터 예시.
+#
+# !! 아래 duration / convexity / ytm / expense 는 자리표시용 대략값이다. !!
+# 실제로 쓰기 전에 운용사 홈페이지의 최신 공시값으로 직접 바꿔야 한다.
+# 종목코드와 종목명도 상장폐지·명칭 변경이 있을 수 있으니 확인할 것.
+#
+# market    : 어느 나라 금리 곡선을 따라가는지 (KR | US)
+# tenor     : 대표 만기(년). 곡선에서 이 만기의 금리 변화를 ETF 금리 변화로 본다.
+# duration  : 공시 수정듀레이션(년)
+# convexity : 공시 컨벡시티. null 이면 듀레이션이 같은 액면가 채권의 값으로 추정한다.
+# ytm       : 공시 만기수익률(소수). ytm_source: stated 일 때만 쓴다.
+# spread    : 곡선 금리 대비 가산금리(소수). ytm_source: curve 일 때 더한다.
+# expense   : 총보수(소수, 연)
+# yahoo     : Yahoo Finance 티커
+# note      : 환헤지 여부 등 참고 사항
+etfs:
+  "114260":
+    name: "KODEX 국고채3년"
+    market: KR
+    tenor: 3.0
+    duration: 2.6
+    convexity: null
+    ytm: 0.028
+    spread: 0.0
+    expense: 0.0015
+    yahoo: "114260.KS"
+    note: "원화 국고채"
+  "148070":
+    name: "KIWOOM 국고채10년"
+    market: KR
+    tenor: 10.0
+    duration: 7.8
+    convexity: null
+    ytm: 0.031
+    spread: 0.0
+    expense: 0.0015
+    yahoo: "148070.KS"
+    note: "원화 국고채"
+  "439870":
+    name: "KODEX 국고채30년액티브"
+    market: KR
+    tenor: 30.0
+    duration: 18.5
+    convexity: null
+    ytm: 0.030
+    spread: 0.0
+    expense: 0.0005
+    yahoo: "439870.KS"
+    note: "원화 국고채"
+  "453850":
+    name: "ACE 미국30년국채액티브(H)"
+    market: US
+    tenor: 25.0
+    duration: 16.5
+    convexity: null
+    ytm: 0.047
+    spread: 0.0
+    expense: 0.0005
+    yahoo: "453850.KS"
+    note: "환헤지. 헤지 비용(한미 단기금리차)은 계산에 넣지 않았다"
+  SHY:
+    name: "iShares 1-3 Year Treasury Bond ETF"
+    market: US
+    tenor: 2.0
+    duration: 1.9
+    convexity: null
+    ytm: 0.040
+    spread: 0.0
+    expense: 0.0015
+    yahoo: "SHY"
+    note: "달러 자산. 원화 환산 손익에는 환율 변동이 더해진다"
+  IEF:
+    name: "iShares 7-10 Year Treasury Bond ETF"
+    market: US
+    tenor: 8.5
+    duration: 7.1
+    convexity: null
+    ytm: 0.042
+    spread: 0.0
+    expense: 0.0015
+    yahoo: "IEF"
+    note: "달러 자산. 원화 환산 손익에는 환율 변동이 더해진다"
+  TLT:
+    name: "iShares 20+ Year Treasury Bond ETF"
+    market: US
+    tenor: 25.0
+    duration: 16.5
+    convexity: null
+    ytm: 0.047
+    spread: 0.0
+    expense: 0.0015
+    yahoo: "TLT"
+    note: "달러 자산. 원화 환산 손익에는 환율 변동이 더해진다"

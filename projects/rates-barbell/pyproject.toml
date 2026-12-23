@@ -1,0 +1,24 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "rates-barbell"
+version = "0.1.0"
+description = "금리 시나리오별 채권 ETF 손익과 주식+채권 바벨 비중 계산기"
+readme = "README.md"
+requires-python = ">=3.10"
+dependencies = ["numpy", "pandas", "scipy", "statsmodels", "pyyaml"]
+
+[project.optional-dependencies]
+dev = ["pytest"]
+data = ["yfinance", "finance-datareader", "pandas-datareader"]
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.setuptools.package-data]
+rates_barbell = ["*.yaml"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]

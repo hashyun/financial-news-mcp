@@ -1,0 +1,65 @@
+# rates_barbell 설정 예시. 보유 종목과 금액은 모두 지어낸 값이다.
+# 실제 보유 내역은 이 파일을 portfolio.local.yaml 로 복사해서 거기에만 적는다 (gitignore 됨).
+
+# 데이터 소스. --demo 를 주면 전부 synthetic 으로 바뀐다.
+sources:
+  yields_kr: ecos        # ecos | csv | synthetic   (ECOS_API_KEY 필요)
+  yields_us: fred        # fred | csv | synthetic   (FRED_API_KEY 가 없으면 pandas-datareader 사용)
+  prices: yahoo          # yahoo | csv | synthetic
+csv:                     # source 가 csv 일 때만 쓴다
+  yields_kr: null
+  yields_us: null
+  prices: null
+start: "2019-01-01"
+
+horizon_years: 0.5       # 시나리오 보유기간(년)
+ytm_source: curve        # curve: 현재 곡선 금리 + spread, stated: etf 메타데이터의 공시 ytm
+etf_meta: null           # null 이면 패키지에 들어 있는 etf_meta.yaml (자리표시 값) 사용
+
+# 표에 올릴 채권 ETF
+etfs: ["114260", "148070", "439870", "453850", "SHY", "IEF", "TLT"]
+
+# 채권 바벨 구성: 단기 + 장기, 비교 대상 불릿(중기)
+bond_barbell:
+  short: "114260"
+  long: "439870"
+  bullet: "148070"
+
+# 주식 묶음 (지어낸 예시)
+equity:
+  holdings:
+    - {ticker: "005930.KS", name: "예시종목A", amount: 30000000}
+    - {ticker: "000660.KS", name: "예시종목B", amount: 20000000}
+    - {ticker: "NVDA", name: "예시종목C", amount: 10000000}
+
+# 보유기간 동안 전체 자산 기준으로 허용하는 최대 손실 (0.15 = -15%)
+loss_limit: 0.15
+max_bond_weight: 0.8
+
+# 결합 시나리오: 주식 묶음 수익률 + 금리 곡선 충격(bp, 만기별)
+joint_scenarios:
+  - name: "침체: 주식 -30%, 금리 하락"
+    equity: -0.30
+    shifts_bp: {2: -150, 10: -100, 30: -75}
+  - name: "인플레: 주식 -25%, 금리 상승"
+    equity: -0.25
+    shifts_bp: {2: 150, 10: 150, 30: 125}
+  - name: "금리 발작: 주식 -10%, 장기금리 급등"
+    equity: -0.10
+    shifts_bp: {2: 50, 10: 150, 30: 200}
+
+# 금리 시나리오. null 이면 표준 8개(평행 +-50/100bp, 불/베어 스티프닝·플래트닝).
+# 직접 정하려면 아래처럼 이름: {만기: bp} 로 적는다.
+rate_scenarios: null
+# rate_scenarios:
+#   "한은 인하 2회": {2: -50, 10: -25, 30: -10}
+#   "추경 수급 부담": {2: 10, 10: 40, 30: 60}
+
+correlation:
+  window: 63             # 이동 상관 창(영업일)
+  reference: null        # 상관을 잴 채권 종목. null 이면 bond_barbell.long
+  threshold: 0.1         # |상관| 이 이보다 작으면 중립
+
+empirical_duration:
+  freq: "W-FRI"          # 주간 수익률로 회귀. 일간은 null
+  lookback: 156          # 최근 관측 수
