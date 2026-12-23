@@ -1,0 +1,9 @@
+# 저장소를 분리했을 때도 그대로 쓰이도록 프로젝트 안에도 둔다
+data/
+out/
+*.local.yaml
+*.local.yml
+*.local.json
+__pycache__/
+.pytest_cache/
+*.egg-info/

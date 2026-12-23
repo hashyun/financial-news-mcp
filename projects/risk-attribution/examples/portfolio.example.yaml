@@ -1,0 +1,74 @@
+# 예시 포트폴리오. 종목과 비중은 설명용으로 지어낸 것이며 실제 보유 내역이 아니다.
+# 이 파일을 portfolio.local.yaml 로 복사해서 고쳐 쓴다 (*.local.yaml 은 gitignore 대상).
+
+benchmark:
+  ticker: "069500.KS"        # KODEX 200. KOSPI 지수 자체는 "^KS11" (배당 미반영 가격지수)
+  name: "KODEX 200"
+
+currency: KRW
+risk_free_annual: 0.03       # 초과수익률 계산용 연 무위험 수익률 (고정값)
+
+# weight 또는 quantity 중 하나로 통일한다. weight 합은 1 로 다시 맞춘다.
+# quantity 를 쓰면 마지막 종가로 평가액을 계산한다. CASH 는 수익률 0 으로 처리.
+holdings:
+  - {ticker: "005930.KS", name: "삼성전자",           weight: 0.22, sector: "IT"}
+  - {ticker: "000660.KS", name: "SK하이닉스",         weight: 0.18, sector: "IT"}
+  - {ticker: "035420.KS", name: "NAVER",              weight: 0.12, sector: "커뮤니케이션"}
+  - {ticker: "005380.KS", name: "현대차",             weight: 0.10, sector: "경기소비재"}
+  - {ticker: "105560.KS", name: "KB금융",             weight: 0.10, sector: "금융"}
+  - {ticker: "012450.KS", name: "한화에어로스페이스", weight: 0.08, sector: "산업재"}
+  - {ticker: "207940.KS", name: "삼성바이오로직스",   weight: 0.08, sector: "헬스케어"}
+  - {ticker: "051910.KS", name: "LG화학",             weight: 0.07, sector: "소재"}
+  - {ticker: "CASH",      name: "현금",               weight: 0.05}
+
+portfolio_value: 50000000    # 선택. 있으면 VaR/ES 를 금액으로도 보여준다 (예시 금액)
+
+# 선택. 벤치마크 섹터 비중. 아래 숫자는 형식을 보여주기 위한 임의 값이므로 직접 채운다.
+benchmark_sector_weights:
+  IT: 0.38
+  금융: 0.12
+  산업재: 0.14
+  경기소비재: 0.09
+  헬스케어: 0.08
+  소재: 0.07
+  커뮤니케이션: 0.06
+  기타: 0.06
+
+data:
+  source: yahoo              # yahoo | fdr | csv | synthetic
+  years: 6                   # start 를 안 주면 end 기준 6년 전부터
+  # start: "2019-01-01"
+  # csv_path: data/prices.csv   # source: csv 일 때. 첫 열 날짜, 나머지 열 티커별 수정주가
+
+factors:
+  source: proxy              # proxy | ken_french | csv | synthetic
+  # ETF 로 만든 대용 팩터: long - short, short 가 없으면 long - 무위험수익률.
+  # 아래 ETF 코드는 예시다. 상장폐지·코드 변경 여부를 직접 확인하고 쓴다.
+  proxies:
+    MKT: {long: "069500.KS"}                       # KODEX 200
+    SMB: {long: "229200.KS", short: "069500.KS"}   # KODEX 코스닥150 - KODEX 200 (규모 대용)
+    HML: {long: "244670.KS", short: "069500.KS"}   # KODEX 밸류Plus - KODEX 200 (가치 대용)
+    MOM: {long: "244620.KS", short: "069500.KS"}   # KODEX 모멘텀Plus - KODEX 200 (모멘텀 대용)
+  orthogonalize: false       # true 면 MKT 외 팩터에서 시장 성분을 뺀다
+
+risk:
+  window: 500                # 추정 창 (거래일)
+  levels: [0.95, 0.975, 0.99]
+  ewma_lambda: 0.94
+  shrinkage_target: constant_correlation   # constant_correlation | identity | none
+  contribution_level: 0.975
+  horizon_days: 20
+  backtest_var_level: 0.99
+  backtest_es_level: 0.975
+
+stress:
+  windows:
+    - {name: "표본 내 벤치마크 최악 20일", kind: worst_benchmark_window, days: 20}
+    - {name: "코로나 급락",   start: "2020-02-20", end: "2020-03-19"}
+    - {name: "2022 긴축",     start: "2022-01-03", end: "2022-09-30"}
+    - {name: "2008 금융위기", start: "2008-09-01", end: "2008-11-28"}   # 표본 밖이면 '표본에 없음'
+  factor_shocks:
+    - {name: "시장 -10%", shocks: {MKT: -0.10}}
+    - {name: "시장 -20%", shocks: {MKT: -0.20}}
+    - {name: "시장 -20%, 다른 팩터 동반", shocks: {MKT: -0.20}, propagate: true}
+    - {name: "시장 -10%, 가치 -5%", shocks: {MKT: -0.10, HML: -0.05}}

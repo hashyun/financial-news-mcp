@@ -1,0 +1,31 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "risk-attribution"
+version = "0.1.0"
+description = "Concentrated equity portfolio risk attribution: exposure, factor regression, Euler risk decomposition, VaR/ES, backtesting, stress"
+readme = "README.md"
+requires-python = ">=3.10"
+dependencies = [
+    "numpy>=1.24",
+    "pandas>=2.0",
+    "scipy>=1.10",
+    "statsmodels>=0.14",
+    "pyyaml>=6.0",
+]
+
+[project.optional-dependencies]
+dev = ["pytest>=7"]
+data = ["yfinance>=0.2.40", "finance-datareader>=0.9.50", "pandas-datareader>=0.10"]
+
+[project.scripts]
+risk-attribution = "risk_attribution.cli:main"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["src"]
