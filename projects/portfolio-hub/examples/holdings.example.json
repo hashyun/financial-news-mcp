@@ -1,0 +1,16 @@
+{
+  "schema": 1,
+  "as_of": "2026-11-30",
+  "base_currency": "KRW",
+  "cash": {"KRW": "3000000", "USD": "500"},
+  "fx": {"USD": "1400"},
+  "positions": [
+    {"code": "069500", "name": "예시 국내 대형주 ETF", "market": "KRX", "currency": "KRW", "quantity": "300", "price": "40000", "value_base": "12000000"},
+    {"code": "005930", "name": "예시종목A", "market": "KRX", "currency": "KRW", "quantity": "100", "price": "70000", "value_base": "7000000"},
+    {"code": "247540", "name": "예시종목B", "market": "KOSDAQ", "currency": "KRW", "quantity": "20", "price": "150000", "value_base": "3000000"},
+    {"code": "148070", "name": "예시 국고채 10년 ETF", "market": "KRX", "currency": "KRW", "quantity": "50", "price": "110000", "value_base": "5500000"},
+    {"code": "SPY", "name": "예시 미국 주식 ETF", "market": "US", "currency": "USD", "quantity": "10", "price": "600", "value_base": "8400000"},
+    {"code": "GLD", "name": "예시 금 ETF", "market": "US", "currency": "USD", "quantity": "5", "price": "400", "value_base": "2800000"}
+  ],
+  "source": "manual"
+}

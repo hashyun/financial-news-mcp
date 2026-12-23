@@ -1,0 +1,30 @@
+# 종목 코드를 각 프로젝트의 티커·분류로 바꾸는 매핑 예시. 종목은 전부 지어낸 구성이다.
+# 실제로 쓸 때는 tickers.local.yaml 로 복사해 고친다 (*.local.yaml 은 gitignore 대상).
+#
+# 티커 규칙: 한국 종목은 코드 뒤에 .KS, 아래 kosdaq 목록에 있거나 market 이 KOSDAQ 이면 .KQ,
+# 미국 종목은 코드 그대로. tickers 에 직접 적으면 그 값을 쓴다.
+
+kosdaq: ["247540"]
+
+tickers:
+  "BRK.B": "BRK-B"          # Yahoo 표기가 증권사 표기와 다른 경우
+
+defaults:
+  asset_class: equity       # meta 에 asset_class 가 없는 종목에 쓰는 값
+
+taa:
+  cash_ticker: BIL          # macro-regime-taa 유니버스에서 현금 역할을 하는 티커
+
+# 종목별 메타데이터 (전부 선택)
+#   sector      : risk-attribution 의 sector
+#   asset_class : vol-target 의 asset_class (equity | bond | tips | gold | commodity | cash | alt)
+#                 rates-barbell 은 equity 인 종목만 주식 묶음에 넣는다
+#   demo_asset  : tail-risk-allocation 의 --demo 실행용 합성 자산 이름
+#   taa_ticker  : macro-regime-taa 유니버스에서 이 종목에 해당하는 자산의 티커
+meta:
+  "069500": {sector: "지수", asset_class: equity, demo_asset: KR_EQ,    taa_ticker: "069500.KS"}
+  "005930": {sector: "IT",   asset_class: equity, demo_asset: KR_STOCK, taa_ticker: "069500.KS"}
+  "247540": {sector: "소재", asset_class: equity, demo_asset: KR_STOCK, taa_ticker: "069500.KS"}
+  "148070": {sector: "채권", asset_class: bond,   demo_asset: KR_BOND,  taa_ticker: "IEF"}
+  "SPY":    {sector: "지수", asset_class: equity, demo_asset: US_EQ,    taa_ticker: "SPY"}
+  "GLD":    {sector: "금",   asset_class: gold,   demo_asset: GOLD,     taa_ticker: "GLD"}
