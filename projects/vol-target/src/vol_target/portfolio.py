@@ -25,23 +25,39 @@ DEFAULT_SETTINGS: dict[str, Any] = {
     "corr_shrink": 0.1,
     "eval_min_train": 750,
     "eval_refit_every": 126,
+    # ---- v2 에서 추가 (없으면 아래 기본값) ----
+    "garch_dist": "t",          # normal(가우시안 QMLE) | t(자유도 추정)
+    "eval_horizons": [1, 5],    # 예측 기간(horizon_days) 외에 같이 검증할 기간
+    "eval_mcs_boot": 500,       # Model Confidence Set 붓스트랩 횟수
+    "eval_mcs_alpha": 0.10,
+    "combo_method": "inv_qlike",  # model: combo 일 때 가중치: inv_qlike | optimal
+    "corr_method": "static",    # 비중 계산에 쓰는 상관: static | ewma | dcc (세 값은 항상 리포트에 같이 나온다)
+    "corr_ewma_lambda": 0.99,   # 일간 기준 감쇠계수
+    "base_currency": "KRW",     # 종목에 currency 가 있고 이 값과 다르면 환율을 곱해 환산한다
+    "fx_tickers": {},           # {USD: "KRW=X"} 처럼 통화별 환율 티커를 직접 지정
+    "fx_source": None,          # 환율 소스. null 이면 source 와 같다
+    "synthetic_world": "gjr",   # synthetic 소스의 변동성 과정: gjr | sv | ms | mixed
+    "pctile_high": 0.80,        # 백분위가 이 값 이상이면 "평소보다 높음"
+    "pctile_low": 0.20,
+    "primary_proposal": "budget",  # --json 의 weights 와 요약에 쓰는 제안: budget(B) | scale(A)
 }
 
 # --demo 에서 쓰는 가짜 포트폴리오 (티커도 가짜)
 DEMO_PORTFOLIO: dict[str, Any] = {
     "settings": {
         "source": "synthetic",
+        "synthetic_world": "mixed",  # 종목마다 변동성 과정이 다르다 (GARCH 계열만 유리하지 않게)
         "target_vol": 0.10,
-        "loss_budget": {"max_loss": 0.06, "horizon_days": 21, "confidence": 0.975, "dist": "t", "df": 5},
-        "max_weight": 0.30,
+        "loss_budget": {"max_loss": 0.06, "horizon_days": 21, "confidence": 0.975, "dist": "t", "df": "auto"},
+        "max_weight": 0.25,
         "class_budgets": {"equity": 0.8, "bond": 0.2},
     },
     "cash": 0.05,
     "holdings": [
         {"ticker": "DEMO_STOCK_A", "name": "가상주식 A", "asset_class": "equity", "weight": 0.30},
         {"ticker": "DEMO_STOCK_B", "name": "가상주식 B", "asset_class": "equity", "weight": 0.20},
-        {"ticker": "DEMO_STOCK_C", "name": "가상주식 C", "asset_class": "equity", "weight": 0.15},
-        {"ticker": "DEMO_BOND_10Y", "name": "가상 국채10년 ETF", "asset_class": "bond", "weight": 0.20},
+        {"ticker": "DEMO_STOCK_C", "name": "가상 미국주식 C", "asset_class": "equity", "weight": 0.15, "currency": "USD"},
+        {"ticker": "DEMO_BOND_10Y", "name": "가상 미국채10년 ETF", "asset_class": "bond", "weight": 0.20, "currency": "USD"},
         {"ticker": "DEMO_BOND_3Y", "name": "가상 국채3년 ETF", "asset_class": "bond", "weight": 0.10},
     ],
 }
@@ -49,7 +65,7 @@ DEMO_PORTFOLIO: dict[str, Any] = {
 
 @dataclass
 class Portfolio:
-    holdings: pd.DataFrame  # index=ticker; name, asset_class, weight, risk_budget
+    holdings: pd.DataFrame  # index=ticker; name, asset_class, weight, risk_budget, currency
     cash_weight: float
     settings: dict[str, Any] = field(default_factory=dict)
 
@@ -60,6 +76,12 @@ class Portfolio:
     @property
     def asset_classes(self) -> dict[str, str]:
         return self.holdings["asset_class"].to_dict()
+
+    @property
+    def foreign_currencies(self) -> list[str]:
+        """기준통화가 아닌 통화 목록."""
+        base = self.settings.get("base_currency", "KRW")
+        return sorted({c for c in self.holdings["currency"] if c != base})
 
     def budgets(self) -> pd.Series | None:
         """종목별 위험예산. 종목에 risk_budget 이 있으면 그것, 없으면 class_budgets 를 자산군 안에서 균등 분배, 둘 다 없으면 None(동일위험기여)."""
@@ -97,6 +119,8 @@ def parse_portfolio(raw: dict[str, Any]) -> Portfolio:
                 "weight": it.get("weight"),
                 "value": it.get("value"),
                 "risk_budget": it.get("risk_budget"),
+                # 없으면 기준통화로 본다 (환산하지 않음: v1 과 같은 동작)
+                "currency": str(it["currency"]).upper() if it.get("currency") else settings["base_currency"],
             }
         )
     df = pd.DataFrame(rows).set_index("ticker")
@@ -120,7 +144,7 @@ def parse_portfolio(raw: dict[str, Any]) -> Portfolio:
     if (df["weight"] < 0).any():
         raise ValueError("음수 비중(공매도)은 지원하지 않습니다")
     df["risk_budget"] = pd.to_numeric(df["risk_budget"], errors="coerce")
-    return Portfolio(df[["name", "asset_class", "weight", "risk_budget"]], cash_w, settings)
+    return Portfolio(df[["name", "asset_class", "weight", "risk_budget", "currency"]], cash_w, settings)
 
 
 def load_portfolio(path: str | Path) -> Portfolio:

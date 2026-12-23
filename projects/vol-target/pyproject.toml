@@ -4,8 +4,8 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "vol-target"
-version = "0.1.0"
-description = "Volatility forecasts (EWMA, GARCH, GJR, HAR), volatility targeting, risk budgeting and position sizing"
+version = "0.2.0"
+description = "Volatility forecasts (EWMA, GARCH-t, GJR, HAR, log-HAR), multi-horizon out-of-sample evaluation, DCC correlation, constrained risk budgeting and position sizing"
 readme = "README.md"
 requires-python = ">=3.10"
 dependencies = [

@@ -79,3 +79,24 @@ def test_actions_and_missing_holdings(cov):
     assert np.isclose(risk_contributions(t["current"].to_numpy(), cov.to_numpy()).sum(), 1.0)
     empty = size_portfolio(pd.Series(dtype=float), cov, target_vol=0.06)
     assert empty.summary["scale_factor"] == 0.0
+
+
+def test_budget_option_reports_achieved_vs_target_under_caps(cov):
+    cur = pd.Series({"S1": 0.35, "S2": 0.25, "S3": 0.10, "B1": 0.15, "B2": 0.10})
+    b = pd.Series({"S1": 0.8 / 3, "S2": 0.8 / 3, "S3": 0.8 / 3, "B1": 0.1, "B2": 0.1})
+    res = size_portfolio(cur, cov, target_vol=0.076, budgets=b, max_weight=0.30)
+    t, s = res.table, res.summary
+    assert s["budget_reached"] and s["budget_vol"] == pytest.approx(0.076, rel=1e-4)
+    assert t["budget"].max() <= 0.30 + 1e-9 and list(t.index[t["budget_at_cap"]]) == ["B2"]
+    np.testing.assert_allclose(t["budget_target"], b.to_numpy())
+    assert s["budget_max_gap"] == pytest.approx((t["rc_budget"] - t["budget_target"]).abs().max())
+    # 예전 방식(자르기)은 목표 변동성에 못 미치고 현금이 더 남는다
+    assert s["budget_naive_vol"] < s["budget_vol"] and s["budget_naive_gross"] < s["budget_gross"]
+    assert t["budget_naive"].max() <= 0.30 + 1e-12
+    # A 제안이 상한에서 잘리면 어느 종목인지 알려 준다
+    high = size_portfolio(cur, cov, target_vol=0.30, max_weight=0.30)
+    assert high.summary["scale_clipped"] == ["S1"]
+    assert size_portfolio(cur, cov, target_vol=0.05).summary["scale_clipped"] == []
+    # 상한 때문에 목표에 못 닿는 경우
+    far = size_portfolio(cur, cov, target_vol=0.50, budgets=b, max_weight=0.25)
+    assert not far.summary["budget_reached"] and far.summary["budget_gross_binding"]

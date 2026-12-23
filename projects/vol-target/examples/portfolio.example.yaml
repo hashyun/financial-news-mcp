@@ -4,7 +4,7 @@
 settings:
   source: yahoo            # yahoo | fdr | csv | synthetic
   horizon_days: 21         # 예측 기간 (거래일). 한 달에 한 번 본다면 21
-  model: mean              # ewma | garch | gjr | har | mean(네 모형 분산 평균) | max(가장 큰 값)
+  model: mean              # ewma | garch | gjr | har | lhar | mean(모형 분산 동일가중 평균) | max(가장 큰 값) | combo(표본외에서 배운 가중)
   asset_target_vol: 0.15   # 자산별 표에서 쓰는 단독 목표 변동성
   target_vol: 0.10         # 포트폴리오 목표 변동성 (연율)
   loss_budget:             # 선택. 있으면 target_vol 과 비교해 더 낮은 쪽을 쓴다
@@ -12,23 +12,34 @@ settings:
     horizon_days: 21
     confidence: 0.975
     dist: t                # normal | t
-    df: 5
+    df: 5                  # 숫자 또는 auto (포트폴리오 수익률에서 추정, 바닥 df_floor)
     measure: es            # es | var
+    # scaling: sqrt        # sqrt(제곱근 시간 규칙, 기본) | garch(GARCH 동학으로 모의한 h일 분포의 배수)
+    # df_floor: 3
   max_leverage: 1.0        # 위험자산 합 상한 (1.0 = 차입 없음)
   max_weight: 0.30         # 종목별 상한
   rebalance_threshold: 0.02
   class_budgets:           # 자산군별 위험예산. 지우면 동일위험기여
     equity: 0.8
     bond: 0.2
+  # ---- v2 에서 추가된 선택 항목 (적지 않으면 아래 값이 기본) ----
+  # base_currency: KRW     # 종목의 currency 가 이것과 다르면 환율을 곱해 환산한다
+  # fx_tickers: {USD: "KRW=X"}   # 환율 티커를 직접 지정할 때 (yahoo 기본값은 USD → "KRW=X")
+  # garch_dist: t          # normal(가우시안 QMLE) | t(자유도 추정)
+  # corr_method: static    # static | ewma | dcc. 세 값은 항상 리포트에 같이 나온다
+  # combo_method: inv_qlike  # model: combo 일 때: inv_qlike | optimal
+  # eval_horizons: [1, 5]  # horizon_days 외에 같이 검증할 기간
+  # primary_proposal: budget  # --json 의 weights 에 넣을 제안: budget(B) | scale(A)
 
 cash: 0.05                 # weight 방식에서는 참고용 (현금 = 1 - 비중 합)
 
 holdings:
   - {ticker: "005930.KS", name: "삼성전자",              asset_class: equity, weight: 0.30}
   - {ticker: "000660.KS", name: "SK하이닉스",            asset_class: equity, weight: 0.20}
-  - {ticker: "MSFT",      name: "Microsoft",             asset_class: equity, weight: 0.15}
-  - {ticker: "TLT",       name: "미국 장기국채 ETF",      asset_class: bond,   weight: 0.20}
-  - {ticker: "IEF",       name: "미국 중기국채 ETF",      asset_class: bond,   weight: 0.10}
+  # currency 를 적으면 원화로 환산한 변동성을 쓴다. 지우면 현지 통화 기준 (v1 과 같은 동작).
+  - {ticker: "MSFT",      name: "Microsoft",             asset_class: equity, weight: 0.15, currency: USD}
+  - {ticker: "TLT",       name: "미국 장기국채 ETF",      asset_class: bond,   weight: 0.20, currency: USD}
+  - {ticker: "IEF",       name: "미국 중기국채 ETF",      asset_class: bond,   weight: 0.10, currency: USD}
 
 # 금액으로 적어도 된다 (weight 대신 value, cash 도 금액):
 # cash: 5000000

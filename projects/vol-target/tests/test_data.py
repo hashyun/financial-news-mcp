@@ -99,3 +99,84 @@ def test_cache_is_used_without_network(tmp_path, stock):
     stock.iloc[:100].to_csv(tmp_path / "yahoo_FAKE.csv")
     df = load_ohlc("FAKE", source="yahoo", cache_dir=tmp_path, cache_hours=1e6)
     assert len(df) == 100
+
+
+# ---------------------------------------------------------------- v2: 합성 세계, 환율
+from vol_target.data import (WORLDS, convert_currency, fx_ticker, load_fx, resolve_world, synthetic_params,  # noqa: E402
+                             synthetic_world)
+
+
+def test_worlds_are_deterministic_and_differ():
+    paths = {}
+    for w in WORLDS:
+        o, s2 = synthetic_world("TEST_STOCK", n=800, seed=11, world=w)
+        o2, s2b = synthetic_world("TEST_STOCK", n=800, seed=11, world=w)
+        pd.testing.assert_frame_equal(o, o2)
+        pd.testing.assert_series_equal(s2, s2b)
+        assert (s2 > 0).all() and s2.index.equals(o.index)
+        assert (o["high"] >= o[["open", "close"]].max(axis=1) - 1e-12).all()
+        assert (o["low"] <= o[["open", "close"]].min(axis=1) + 1e-12).all()
+        paths[w] = o["close"]
+    assert not np.allclose(paths["gjr"], paths["sv"]) and not np.allclose(paths["gjr"], paths["ms"])
+    # 기본값은 예전과 같은 GJR 세계
+    pd.testing.assert_frame_equal(synthetic_ohlc("TEST_STOCK", n=800, seed=11), synthetic_world("TEST_STOCK", n=800, seed=11)[0])
+    assert resolve_world("ANY", "sv") == "sv"
+    assert resolve_world("DEMO_STOCK_A", "mixed") == resolve_world("DEMO_STOCK_A", "mixed") in WORLDS
+    assert {resolve_world(f"T{i}", "mixed") for i in range(30)} == set(WORLDS)
+    with pytest.raises(ValueError):
+        synthetic_ohlc("X", n=50, world="heston")
+
+
+def test_world_levels_and_shapes():
+    target = synthetic_params("TEST_STOCK")["ann_vol"]
+    stats_ = {}
+    for w in WORLDS:
+        o, s2 = synthetic_world("TEST_STOCK", n=12_000, seed=3, world=w, steps=40)
+        r = log_returns(o)
+        assert r.std() * np.sqrt(252) == pytest.approx(target, rel=0.12), w  # 세 세계의 평균 수준은 같다
+        assert np.sqrt(s2.mean() * 252) == pytest.approx(target, rel=0.12), w
+        # 잠재 분산이 실제로 그날 수익률의 분산인지: 표준화하면 분산 1 근처
+        assert (r / np.sqrt(s2.iloc[1:])).var() == pytest.approx(1.0, abs=0.12), w
+        stats_[w] = {"kurt": r.kurt(), "levels": s2.round(12).nunique(), "acf": (r**2).autocorr(1)}
+        assert stats_[w]["acf"] > 0.03  # 변동성 군집
+    assert stats_["sv"]["kurt"] > stats_["gjr"]["kurt"] + 2  # 점프와 확률변동성이 꼬리를 두껍게 한다
+    assert stats_["ms"]["levels"] == 2  # 국면전환: 분산 수준이 딱 둘
+    assert stats_["gjr"]["levels"] > 1000
+
+
+def test_simulated_t_innovations_have_fat_tails():
+    e, _ = simulate_garch(30_000, 2e-6, 0.0, 0.0, seed=1, nu=5.0)  # 분산 일정, 충격만 t(5)
+    assert e.var() == pytest.approx(2e-6, rel=0.08)  # 분산 1 로 맞춘 t
+    assert pd.Series(e).kurt() > 2.0
+    g, _ = simulate_garch(30_000, 2e-6, 0.0, 0.0, seed=1)
+    assert abs(pd.Series(g).kurt()) < 0.3
+
+
+def test_currency_conversion(stock):
+    fx = load_fx("USD", "KRW", "synthetic", n=1500, seed=11)
+    assert 500 < fx["close"].iloc[0] < 3000
+    krw = convert_currency(stock, fx)
+    r = log_returns(krw)
+    ref = log_returns(stock) + log_returns(fx)
+    np.testing.assert_allclose(r, ref.reindex(r.index), atol=1e-12)  # r_원화 = r_현지 + r_환율
+    assert (krw["high"] >= krw[["open", "close"]].max(axis=1) - 1e-9).all()
+    # 합성 환율은 주식과 음의 상관 (시장이 빠질 때 원화 약세)
+    assert log_returns(stock).corr(log_returns(fx)) < -0.05
+    v_fx = log_returns(fx).std() * np.sqrt(252)
+    assert 0.04 < v_fx < 0.16
+    # 환율이 며칠 비어 있으면 직전 값으로 채우고, 너무 오래 비면 버린다
+    holes = fx.drop(fx.index[100:103])
+    assert len(convert_currency(stock, holes)) == len(stock)
+    gap = fx.drop(fx.index[100:120])
+    assert len(convert_currency(stock, gap)) < len(stock)
+    with pytest.raises(ValueError):
+        convert_currency(stock, fx.set_axis(fx.index - pd.Timedelta(days=20_000)))
+
+
+def test_fx_ticker_names_and_dispatch(tmp_path, stock):
+    assert fx_ticker("USD", "KRW", "yahoo") == "KRW=X" and fx_ticker("EUR", "KRW", "yahoo") == "EURKRW=X"
+    assert fx_ticker("USD", "KRW", "fdr") == "USD/KRW" and fx_ticker("USD", "KRW", "csv") == "USDKRW"
+    stock.iloc[:60].to_csv(tmp_path / "USDKRW.csv")
+    assert len(load_fx("USD", "KRW", "csv", csv_dir=tmp_path)) == 60
+    stock.iloc[:40].to_csv(tmp_path / "MYFX.csv")
+    assert len(load_fx("USD", "KRW", "csv", ticker="MYFX", csv_dir=tmp_path)) == 40

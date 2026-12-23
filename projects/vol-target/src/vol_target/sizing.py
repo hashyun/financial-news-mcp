@@ -8,7 +8,7 @@ import pandas as pd
 from scipy import stats
 
 from . import TRADING_DAYS
-from .risk_budget import portfolio_vol, risk_budget_weights, risk_contributions
+from .risk_budget import constrained_risk_budget, portfolio_vol, risk_budget_weights, risk_contributions
 
 
 def es_multiplier(confidence: float = 0.975, dist: str = "t", df: float = 5.0) -> float:
@@ -54,8 +54,13 @@ def loss_budget_to_vol(
     한도: 배수 * sigma_ann * sqrt(h / 252) <= max_loss.  평균수익률은 0 으로 둔다 (보수적, 단기에는 영향 작음).
     h일 분포가 일간과 같은 꼴이라는 가정이 들어간다 (제곱근 시간 규칙).
     """
-    mult = es_multiplier(confidence, dist, df) if measure == "es" else var_multiplier(confidence, dist, df)
+    mult = loss_multiplier(confidence, dist, df, measure)
     return float(max_loss / (mult * np.sqrt(horizon_days / TRADING_DAYS)))
+
+
+def loss_multiplier(confidence: float = 0.975, dist: str = "t", df: float = 5.0, measure: str = "es") -> float:
+    """손실지표 = 배수 * sigma 의 배수 (measure = es | var)."""
+    return es_multiplier(confidence, dist, df) if measure == "es" else var_multiplier(confidence, dist, df)
 
 
 @dataclass
@@ -76,9 +81,12 @@ def size_portfolio(
     """포트폴리오 변동성 목표에 맞춘 제안 비중 두 가지.
 
     (A) scale : 현재 종목 구성비는 그대로 두고 전체 위험자산 비중만 s = target / sigma_p(현재) 로 조절.
-    (B) budget: 위험예산 비중(기본 동일위험기여)을 구한 뒤 같은 방식으로 조절.
-    두 경우 모두 위험자산 합이 max_leverage 를 넘지 않게 하고, 남는 부분은 현금.
-    max_weight 가 있으면 종목별 상한을 넘는 부분을 잘라 현금으로 돌린다 (위험이 더 줄어드는 방향).
+    (B) budget: 위험예산 비중(기본 동일위험기여). 종목별 상한과 위험자산 합 상한을 제약으로 넣고 푼다
+                (risk_budget.constrained_risk_budget). 상한에 걸린 종목이 못 채운 위험은 나머지가 예산 비율대로 맡고,
+                그래도 목표에 못 미치면 못 미친 채로 둔다. 목표 예산과 실제 위험기여를 둘 다 돌려준다.
+    (A) 는 위험자산 합이 max_leverage 를 넘지 않게 하고, max_weight 를 넘는 부분은 잘라 현금으로 돌린다
+    (이때는 구성비가 유지되지 않는다. summary["scale_clipped"] 에 해당 종목이 들어간다).
+    비교용으로 예전 방식(위험예산 비중을 늘린 뒤 상한에서 자르기)의 결과도 `budget_naive` 열에 남긴다.
     current 는 전체 자산 대비 비중 (합 <= 1, 나머지 현금).
     """
     tick = list(cov.index)
@@ -102,7 +110,9 @@ def size_portfolio(
     w_rb = risk_budget_weights(S, b)
     sig_rb = portfolio_vol(w_rb, S)
     s_b = min(target_vol / sig_rb, max_leverage)
-    w_b = cap(w_rb * s_b)
+    w_naive = cap(w_rb * s_b)
+    cb = constrained_risk_budget(S, b, target_vol, max_weight, max_leverage)
+    w_b = cb.weights
 
     def action(gap: float) -> str:
         if abs(gap) < rebalance_threshold:
@@ -118,6 +128,10 @@ def size_portfolio(
             "budget": w_b,
             "rc_budget": risk_contributions(w_b, S),
             "gap_budget": w_b - w_cur,
+            "budget_target": cb.budgets,
+            "budget_at_cap": cb.at_cap,
+            "budget_naive": w_naive,
+            "rc_budget_naive": risk_contributions(w_naive, S),
         },
         index=tick,
     )
@@ -133,5 +147,12 @@ def size_portfolio(
         "budget_vol": portfolio_vol(w_b, S),
         "budget_gross": float(w_b.sum()),
         "budget_unlevered_vol": sig_rb,
+        "budget_reached": cb.reached,
+        "budget_gross_binding": cb.gross_binding,
+        "budget_max_gap": cb.max_budget_gap,
+        "budget_naive_vol": portfolio_vol(w_naive, S),
+        "budget_naive_gross": float(w_naive.sum()),
+        "budget_naive_max_gap": float(np.max(np.abs(risk_contributions(w_naive, S) - cb.budgets))),
+        "scale_clipped": [t for t, a, c in zip(tick, w_cur * s_a, w_a) if a > c + 1e-12],
     }
     return SizingResult(table, summary)
