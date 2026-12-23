@@ -1,0 +1,96 @@
+# macro-regime-taa 기본 설정.
+# 사용자 설정 파일은 이 위에 덮어쓴다: 딕셔너리는 키 단위로 병합, 리스트는 통째로 교체.
+# 실제 보유 비중은 *.local.yaml 에만 적는다 (gitignore 대상).
+
+as_of: null                  # null이면 실행일 기준 "마지막으로 끝난 달"의 말일. 예: "2026-11-30"
+
+data:
+  price_source: yahoo        # yahoo | fdr | csv | synthetic
+  macro_source: api          # api(FRED·ECOS) | csv | synthetic
+  start: "2004-01-01"        # 가격 시작일
+  macro_start: "1995-01-01"  # 거시지표 시작일 (z-점수 창을 채우려고 가격보다 길게 받는다)
+  cache_dir: data
+  csv_dir: data/csv
+  use_cache: true
+  base_currency: KRW         # KRW: 달러 자산 수익률을 원화로 환산해 성과·비중 드리프트 계산 | local: 환산 안 함
+  fx_ticker: "KRW=X"         # 1달러당 원화 (Yahoo 표기)
+  synthetic_seed: 20260101
+  synthetic_end: "2026-11-30"
+
+benchmark:
+  ticker: "^KS11"
+  name: KOSPI
+
+universe:
+  cash: BIL                  # 추세·카나리아로 빠진 비중이 가는 곳
+  canary: [EEM, BND]         # Keller & Keuning (2018)의 VWO·BND 조합에서 VWO만 EEM으로 대체
+  assets:
+    - {ticker: SPY,       name: 미국 주식,       asset_class: equity,    role: risky,     currency: USD, strategic_weight: 0.20}
+    - {ticker: EFA,       name: 선진국 주식,     asset_class: equity,    role: risky,     currency: USD, strategic_weight: 0.08}
+    - {ticker: EEM,       name: 신흥국 주식,     asset_class: equity,    role: risky,     currency: USD, strategic_weight: 0.07}
+    - {ticker: 069500.KS, name: 한국 주식(K200), asset_class: equity,    role: risky,     currency: KRW, strategic_weight: 0.10}
+    - {ticker: IEF,       name: 미국 중기국채,   asset_class: bond,      role: defensive, currency: USD, strategic_weight: 0.15}
+    - {ticker: TLT,       name: 미국 장기국채,   asset_class: bond,      role: defensive, currency: USD, strategic_weight: 0.10}
+    - {ticker: TIP,       name: 미국 물가연동채, asset_class: tips,      role: defensive, currency: USD, strategic_weight: 0.08}
+    - {ticker: GLD,       name: 금,              asset_class: gold,      role: risky,     currency: USD, strategic_weight: 0.08}
+    - {ticker: DBC,       name: 원자재,          asset_class: commodity, role: risky,     currency: USD, strategic_weight: 0.06}
+    - {ticker: BIL,       name: 미국 단기국채,   asset_class: cash,      role: cash,      currency: USD, strategic_weight: 0.08}
+
+macro:
+  # lag_months: 기준월 t의 값은 t + lag_months 월말부터 쓸 수 있다고 본다 (발표 시차).
+  # sign: 값이 오를 때 해당 차원(성장/물가)에 좋은 방향이면 1, 반대면 -1.
+  # transform: yoy(전년동월비 증가율) | diff12(12개월 차분, 비율 지표용) | level(이미 순환변동치인 지표)
+  indicators:
+    - {id: us_indpro,  name: 미국 산업생산,           provider: fred, series: INDPRO,   region: US, dimension: growth,    transform: yoy,    sign: 1,  lag_months: 1, weight: 1.0}
+    - {id: us_unrate,  name: 미국 실업률,             provider: fred, series: UNRATE,   region: US, dimension: growth,    transform: diff12, sign: -1, lag_months: 1, weight: 1.0}
+    - {id: kr_exports, name: 한국 수출(통관),         provider: ecos, series: "901Y118", items: [T002], region: KR, dimension: growth, transform: yoy,   sign: 1, lag_months: 1, weight: 1.0}
+    - {id: kr_leading, name: 한국 선행지수 순환변동치, provider: ecos, series: "901Y067", items: [I16E], region: KR, dimension: growth, transform: level, sign: 1, lag_months: 2, weight: 1.0}
+    - {id: us_cpi,     name: 미국 CPI,                provider: fred, series: CPIAUCSL, region: US, dimension: inflation, transform: yoy,    sign: 1,  lag_months: 1, weight: 1.0}
+    - {id: us_corecpi, name: 미국 근원 CPI,           provider: fred, series: CPILFESL, region: US, dimension: inflation, transform: yoy,    sign: 1,  lag_months: 1, weight: 1.0}
+    - {id: kr_cpi,     name: 한국 CPI,                provider: ecos, series: "901Y009", items: ["0"],  region: KR, dimension: inflation, transform: yoy,   sign: 1, lag_months: 1, weight: 1.0}
+
+regime:
+  momentum_short: 3          # 모멘텀 = 단기 이동평균 - 장기 이동평균 (변환값 기준)
+  momentum_long: 12
+  z_window: 120              # 모멘텀 표준화에 쓰는 과거 창 (개월)
+  z_min_periods: 36
+  z_clip: 3.0
+  smooth_halflife: 1.0       # 합성지수 지수가중평균의 반감기 (개월)
+  prob_scale: 1.0            # P(상승) = Phi(평활 합성지수 / prob_scale)
+  label_switch_margin: 0.05  # 새 국면 확률이 현재 국면보다 이만큼 높아야 라벨을 바꾼다
+  max_stale_months: 3        # 발표가 늦어질 때 직전 값을 이 개월 수까지 이어 쓴다
+
+taa:
+  tilt_strength: 1.0         # 0이면 국면 틸트 없음
+  tilts:                     # 전략 비중에 곱하는 배수. 국면 확률로 가중평균한다.
+    goldilocks:  {equity: 1.30, bond: 1.00, tips: 0.80, gold: 0.80, commodity: 0.80, cash: 0.60}
+    reflation:   {equity: 1.10, bond: 0.70, tips: 1.20, gold: 1.10, commodity: 1.40, cash: 0.90}
+    stagflation: {equity: 0.60, bond: 0.80, tips: 1.30, gold: 1.50, commodity: 1.20, cash: 1.50}
+    deflation:   {equity: 0.70, bond: 1.50, tips: 1.00, gold: 1.10, commodity: 0.50, cash: 1.20}
+  trend:
+    momentum_lookback: 12    # 12-1 모멘텀: P[t-1] / P[t-12] - 1
+    momentum_skip: 1
+    sma_months: 10
+  canary_strength: 0.5       # 카나리아가 모두 나쁠 때 위험자산을 줄이는 비율 (1이면 전부 현금으로)
+  min_weight: 0.0
+  max_weight: 0.35           # 현금 자산에는 상한을 두지 않는다
+  turnover_band: 0.05        # 편도 회전율이 이보다 작으면 리밸런싱하지 않는다
+  cost_bps: 10               # 검증용 거래비용 (편도, bp)
+
+hedge:
+  sma_months: 10
+  sma_exit_buffer: 0.02      # 해제는 지수가 이동평균을 2% 넘게 웃돌 때
+  drawdown_window: 12        # 최근 12개월 고점 대비
+  drawdown_on: 0.10
+  drawdown_off: 0.05
+  growth_prob_on: 0.40       # P(성장 상승)이 이보다 낮으면 성장 악화로 본다
+  growth_prob_off: 0.50
+  growth_region: all         # all | US | KR
+  on_votes: 3                # 세 조건 중 이 개수 이상 충족하면 헤지 ON (기본: 셋 다)
+  off_votes: 1               # 충족 조건이 이 개수 이하로 줄면 OFF
+  min_on_months: 2           # ON이 된 뒤 최소 유지 개월 수
+  ratio_min: 0.25            # 권고 헤지 비율 범위 (한국 주식 익스포저 대비)
+  ratio_max: 0.75
+
+portfolio:
+  current_weights: null      # 실제 보유 비중 {티커: 비중}. 적으면 "전월 보유" 대신 이 값과 비교한다.
