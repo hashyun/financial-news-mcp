@@ -3,3 +3,15 @@ __pycache__/
 .pytest_cache/
 http_cache.sqlite
 .env
+
+# finance projects
+.venv/
+*.egg-info/
+build/
+dist/
+projects/*/data/
+projects/*/out/
+# 개인 보유 종목·금액은 절대 커밋하지 않는다
+*.local.yaml
+*.local.yml
+*.local.json
