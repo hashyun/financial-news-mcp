@@ -1,0 +1,9 @@
+# 테스트용: v1 형식(숫자만 적은 것) 메타데이터. 숫자는 테스트를 위해 지어낸 값이고 실제 공시값이 아니다.
+etfs:
+  "114260": {name: "테스트 단기", market: KR, tenor: 3.0, duration: 2.6, convexity: null, ytm: 0.028, spread: 0.0, expense: 0.0015, yahoo: "114260.KS"}
+  "148070": {name: "테스트 중기", market: KR, tenor: 10.0, duration: 7.8, convexity: null, ytm: 0.031, spread: 0.0, expense: 0.0015, yahoo: "148070.KS"}
+  "439870": {name: "테스트 장기", market: KR, tenor: 30.0, duration: 18.5, convexity: null, ytm: 0.030, spread: 0.0, expense: 0.0005, yahoo: "439870.KS"}
+  "453850": {name: "테스트 미국 장기 헤지", market: US, tenor: 25.0, duration: 16.5, convexity: null, ytm: 0.047, spread: 0.0, expense: 0.0005, yahoo: "453850.KS"}
+  SHY: {name: "테스트 미국 단기", market: US, tenor: 2.0, duration: 1.9, convexity: null, ytm: 0.040, spread: 0.0, expense: 0.0015, yahoo: "SHY"}
+  IEF: {name: "테스트 미국 중기", market: US, tenor: 8.5, duration: 7.1, convexity: null, ytm: 0.042, spread: 0.0, expense: 0.0015, yahoo: "IEF"}
+  TLT: {name: "테스트 미국 장기", market: US, tenor: 25.0, duration: 16.5, convexity: null, ytm: 0.047, spread: 0.0, expense: 0.0015, yahoo: "TLT"}

@@ -2,8 +2,12 @@ import numpy as np
 import pandas as pd
 import pytest
 
+from pathlib import Path
+
 from rates_barbell import data
 from rates_barbell.etf import empirical_duration, instrument_from_meta, load_etf_meta
+
+LEGACY = Path(__file__).with_name("legacy_meta.yaml")  # v1 형식 (숫자만), 지어낸 값
 
 
 def test_synthetic_is_seeded_and_shaped():
@@ -23,7 +27,7 @@ def test_yield_at_interpolates():
 
 
 def test_empirical_duration_recovers_stated_on_synthetic():
-    meta = load_etf_meta()
+    meta = load_etf_meta(LEGACY)
     prices = data.load_prices(list(meta), "synthetic", etf_meta=meta)
     for tk, m in meta.items():
         y = data.load_yields(m["market"], "synthetic")
@@ -34,7 +38,7 @@ def test_empirical_duration_recovers_stated_on_synthetic():
 
 
 def test_instrument_from_meta_sources():
-    meta = load_etf_meta()
+    meta = load_etf_meta(LEGACY)
     cur = instrument_from_meta("148070", meta, curve=lambda t: 0.035, ytm_source="curve")
     assert cur.ytm == pytest.approx(0.035) and cur.convexity > cur.duration**2 * 0.8
     st = instrument_from_meta("148070", meta, ytm_source="stated")
@@ -70,6 +74,7 @@ def test_real_loaders_parse_mocked_responses(monkeypatch):
     monkeypatch.setattr(data, "_http_json", fake)
     kr = data.fetch_ecos_yields("2024-01-01", "2024-01-05", api_key="KEY")
     assert list(kr.columns) == sorted(data.ECOS_KTB_ITEMS) and kr.iloc[0, 0] == pytest.approx(0.0325)
+    assert kr.attrs["missing_tenors"] == []
     us = data.fetch_fred_yields("2024-01-01", api_key="FK")
     assert len(us) == 1 and us[10.0].iloc[0] == pytest.approx(0.041)
     monkeypatch.delenv("ECOS_API_KEY", raising=False)

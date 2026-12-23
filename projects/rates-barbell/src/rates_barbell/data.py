@@ -25,7 +25,10 @@ from .curve import ns_loadings
 CACHE_DIR = Path("data")
 
 # 한국은행 ECOS: 통계표 817Y002 (시장금리, 일별) 의 국고채 항목 코드.
-# 코드가 바뀌었을 수 있으니 ECOS 통계검색 화면에서 확인할 것.
+# !! 미확인 — 직접 확인 필요. 아래 코드는 기억에 의존해 적었고 실제 호출로 검증하지 못했다. !!
+# 확인 방법: `python -m rates_barbell check-ecos` (ECOS_API_KEY 필요) 가 통계표의 항목 목록을 받아
+# 이름에 '국고채' 가 든 항목과 아래 코드를 나란히 보여 준다. 다르면 설정의 `ecos.items` 로 덮어쓴다.
+ECOS_CODES_VERIFIED = False
 ECOS_STAT_CODE = "817Y002"
 ECOS_KTB_ITEMS: dict[float, str] = {
     1.0: "010190000",
@@ -147,6 +150,21 @@ def synthetic_yields(market: str, seed: int = 7, n_days: int = SYN_DAYS, end: st
     return _synthetic_core(seed, n_days, end)[f"yields_{market.upper()}"].copy()
 
 
+def synthetic_fx(seed: int = 7, n_days: int = SYN_DAYS, end: str = SYN_END, vol: float = 0.005,
+                 rho_equity: float = -0.4) -> pd.Series:
+    """합성 원/달러 환율(USDKRW). 일 변동성 vol, 주식 시장 요인과의 상관 rho_equity.
+
+    상관을 음수로 둔 것은 주식이 빠질 때 원화가 약해지는(환율이 오르는) 경우를 흉내 낸 가정이다.
+    """
+    core = _synthetic_core(seed, n_days, end)
+    eq = core["equity_factor"]
+    z_eq = ((eq - eq.mean()) / eq.std()).to_numpy()
+    z = np.random.default_rng([seed, 4242]).standard_normal(n_days)
+    r = vol * (rho_equity * z_eq + np.sqrt(1.0 - rho_equity**2) * z)
+    r[0] = 0.0
+    return pd.Series(1300.0 * np.cumprod(1.0 + r), index=eq.index, name="USDKRW")
+
+
 def synthetic_prices(
     tickers: Iterable[str],
     etf_meta: Mapping[str, Mapping] | None = None,
@@ -156,12 +174,15 @@ def synthetic_prices(
 ) -> pd.DataFrame:
     """합성 가격. etf_meta 에 있는 티커는 채권 ETF, 나머지는 주식으로 만든다.
 
-    채권 ETF 일수익률 = (y - 보수)/252 - D dy + 0.5 C dy^2 + 추적오차(2bp).
-    y, dy 는 같은 시드의 합성 곡선에서 ETF 대표 만기로 보간한 금리와 그 변화라서
-    금리 시계열과 ETF 가격이 서로 맞는다.
+    채권 ETF 는 사다리(만기 m_i, 비중 w_i)로 만든다:
+        일수익률 = (y - 보수)/252 - sum w_i D_i dy_i + 0.5 sum w_i C_i dy_i^2 + 추적오차(2bp)
+    y_i, dy_i 는 같은 시드의 합성 곡선에서 만기 m_i 로 보간한 금리와 그 변화라서 금리 시계열과
+    ETF 가격이 서로 맞는다. 메타데이터에 duration 이 있으면 sum w_i D_i 를 그 값에 맞추고,
+    없으면 평균 금리 수준에서 계산한 액면가 채권의 값을 쓴다.
+    환헤지 ETF 는 한미 1년 금리차만큼 매일 헤지 비용을 빼고, 원화로 거래되는 환노출 ETF 는 합성 환율을 곱한다.
     주식 일수익률 = 베타 x 시장요인 + 고유요인.
     """
-    from .bondmath import convexity_from_duration
+    from .bondmath import ladder_rungs
 
     core = _synthetic_core(seed, n_days, end)
     etf_meta = etf_meta or {}
@@ -172,14 +193,26 @@ def synthetic_prices(
         rng = np.random.default_rng([seed, zlib.crc32(tk.encode())])
         if tk in etf_meta:
             m = etf_meta[tk]
-            y = yield_at(core[f"yields_{str(m['market']).upper()}"], float(m["tenor"])).to_numpy()
-            dy = np.diff(y, prepend=y[0])
-            D = float(m["duration"])
-            C = m.get("convexity")
-            C = float(C) if C is not None else convexity_from_duration(D, float(np.mean(y)))
+            mkt = str(m["market"]).upper()
+            yld = core[f"yields_{mkt}"]
+            lad = m.get("ladder") or {"maturities": [float(m["tenor"])], "weights": [1.0]}
+            tau = np.array([float(c) for c in yld.columns])
+            ybar = yld.mean().to_numpy()
+            mats, w, D, C = ladder_rungs(lad["maturities"], lad["weights"], lambda t: float(np.interp(t, tau, ybar)),
+                                         duration=m.get("duration"), convex=m.get("convexity"))
+            Y = np.column_stack([yield_at(yld, float(t)).to_numpy() for t in mats])
+            dY = np.diff(Y, axis=0, prepend=Y[:1])
+            y = Y @ w
             y_prev = np.concatenate([[y[0]], y[:-1]])
-            r = (y_prev - float(m.get("expense", 0.0))) / 252 - D * dy + 0.5 * C * dy**2
+            r = (y_prev - float(m.get("expense") or 0.0)) / 252 - dY @ (w * D) + 0.5 * (dY**2) @ (w * C)
             r = r + 2e-4 * rng.standard_normal(n_days)
+            cur = str(m.get("currency") or ("KRW" if mkt == "KR" else "USD")).upper()
+            if cur != "KRW" and m.get("hedged"):
+                gap = yield_at(core["yields_US"], 1.0).to_numpy() - yield_at(core["yields_KR"], 1.0).to_numpy()
+                r = r - np.concatenate([[gap[0]], gap[:-1]]) / 252
+            elif cur != "KRW" and str(m.get("price_currency") or cur).upper() == "KRW":
+                fx = synthetic_fx(seed, n_days, end).pct_change().fillna(0.0).to_numpy()
+                r = (1.0 + r) * (1.0 + fx) - 1.0
         else:
             beta = 0.8 + 0.5 * rng.random()
             r = beta * core["equity_factor"].to_numpy() + 0.015 * rng.standard_normal(n_days)
@@ -196,30 +229,65 @@ def _http_json(url: str, timeout: float = 30.0) -> dict:
         return json.loads(resp.read().decode("utf-8"))
 
 
-def fetch_ecos_yields(start: str, end: str | None = None, api_key: str | None = None) -> pd.DataFrame:
+def fetch_ecos_yields(
+    start: str, end: str | None = None, api_key: str | None = None,
+    items: Mapping[float, str] | None = None, stat_code: str | None = None,
+) -> pd.DataFrame:
     """한국은행 ECOS OpenAPI 에서 국고채 금리(일별)를 받는다. 키: 환경변수 ECOS_API_KEY.
 
     요청 형식: /api/StatisticSearch/{key}/json/kr/{시작행}/{끝행}/{통계표}/D/{시작일}/{종료일}/{항목}
+    items: {만기(년): 항목 코드}. 없으면 ECOS_KTB_ITEMS (미확인 값).
+    자료가 안 온 만기는 건너뛰되 결과의 attrs['missing_tenors'] 에 적는다 (코드가 틀렸을 때 알아채도록).
     """
     key = api_key or os.environ.get("ECOS_API_KEY")
     if not key:
         raise RuntimeError("ECOS_API_KEY 환경변수가 없다. https://ecos.bok.or.kr/api/ 에서 발급받아 설정할 것.")
     s = pd.Timestamp(start).strftime("%Y%m%d")
     e = (pd.Timestamp(end) if end else pd.Timestamp.today()).strftime("%Y%m%d")
+    code = stat_code or ECOS_STAT_CODE
     out: dict[float, pd.Series] = {}
-    for tenor, item in ECOS_KTB_ITEMS.items():
-        url = f"https://ecos.bok.or.kr/api/StatisticSearch/{key}/json/kr/1/100000/{ECOS_STAT_CODE}/D/{s}/{e}/{item}"
+    missing: list[float] = []
+    for tenor, item in (items or ECOS_KTB_ITEMS).items():
+        url = f"https://ecos.bok.or.kr/api/StatisticSearch/{key}/json/kr/1/100000/{code}/D/{s}/{e}/{item}"
         body = _http_json(url)
         rows = body.get("StatisticSearch", {}).get("row", [])
         if not rows:
-            continue  # 해당 만기 자료 없음 (RESULT 에 사유가 온다)
+            missing.append(float(tenor))  # 해당 만기 자료 없음 (RESULT 에 사유가 온다)
+            continue
         ser = pd.Series(
             {pd.Timestamp(r["TIME"]): float(r["DATA_VALUE"]) for r in rows if r.get("DATA_VALUE") not in (None, "")}
         )
-        out[tenor] = ser / 100.0
+        out[float(tenor)] = ser / 100.0
     if not out:
-        raise RuntimeError("ECOS 에서 받은 자료가 없다. 키, 통계표·항목 코드를 확인할 것.")
-    return pd.DataFrame(out).sort_index()
+        raise RuntimeError("ECOS 에서 받은 자료가 없다. 키, 통계표·항목 코드를 확인할 것 (python -m rates_barbell check-ecos).")
+    df = pd.DataFrame(out).sort_index()
+    df.attrs["missing_tenors"] = missing
+    return df
+
+
+def fetch_ecos_item_list(stat_code: str | None = None, api_key: str | None = None) -> pd.DataFrame:
+    """ECOS 통계표의 항목 목록 (항목 코드, 이름, 주기). 항목 코드 확인용.
+
+    요청 형식: /api/StatisticItemList/{key}/json/kr/1/1000/{통계표}
+    이 요청 형식과 응답 필드명(ITEM_CODE, ITEM_NAME, CYCLE)도 실제 호출로 확인하지 못했다.
+    """
+    key = api_key or os.environ.get("ECOS_API_KEY")
+    if not key:
+        raise RuntimeError("ECOS_API_KEY 환경변수가 없다.")
+    body = _http_json(f"https://ecos.bok.or.kr/api/StatisticItemList/{key}/json/kr/1/1000/{stat_code or ECOS_STAT_CODE}")
+    rows = body.get("StatisticItemList", {}).get("row", [])
+    if not rows:
+        raise RuntimeError(f"ECOS 항목 목록이 비어 있다. 응답: {str(body)[:200]}")
+    return pd.DataFrame([{"code": str(r.get("ITEM_CODE")), "name": str(r.get("ITEM_NAME")), "cycle": str(r.get("CYCLE"))}
+                         for r in rows])
+
+
+def compare_ecos_items(item_list: pd.DataFrame, items: Mapping[float, str] | None = None) -> pd.DataFrame:
+    """설정된 국고채 항목 코드가 목록에 있는지, 이름이 무엇인지 나란히 보여 준다."""
+    names = dict(zip(item_list["code"], item_list["name"]))
+    rows = [{"tenor": float(t), "code": str(c), "found": str(c) in names, "name": names.get(str(c), "")}
+            for t, c in (items or ECOS_KTB_ITEMS).items()]
+    return pd.DataFrame(rows)
 
 
 def fetch_fred_yields(start: str, end: str | None = None, api_key: str | None = None) -> pd.DataFrame:
@@ -257,6 +325,8 @@ def load_yields(
     csv_path: str | Path | None = None,
     seed: int = 7,
     use_cache: bool = True,
+    ecos_items: Mapping[float, str] | None = None,
+    ecos_stat_code: str | None = None,
 ) -> pd.DataFrame:
     """금리 곡선 시계열. market: 'KR' | 'US'. source: 'ecos' | 'fred' | 'csv' | 'synthetic'."""
     market = market.upper()
@@ -274,9 +344,12 @@ def load_yields(
         if cached is not None:
             cached.columns = [float(c) for c in cached.columns]
             return cached
-    df = fetch_ecos_yields(start, end) if source == "ecos" else fetch_fred_yields(start, end)
+    df = fetch_ecos_yields(start, end, items=ecos_items, stat_code=ecos_stat_code) if source == "ecos" \
+        else fetch_fred_yields(start, end)
+    missing = df.attrs.get("missing_tenors", [])
     df = df.ffill(limit=3).dropna(how="all")
     df.to_csv(_cache_path(name))
+    df.attrs["missing_tenors"] = missing
     return df
 
 
@@ -322,3 +395,44 @@ def load_prices(
     df = close.rename(columns={v: k for k, v in ymap.items()})[tickers].dropna(how="all")
     df.to_csv(_cache_path(name))
     return df
+
+
+# ---------------------------------------------------------------- 환율
+FX_YAHOO_TICKER = "KRW=X"  # Yahoo 의 원/달러. 미확인 — 직접 확인 필요 (설정 fx.ticker 로 바꿀 수 있다)
+
+
+def load_fx(
+    source: str = "synthetic",
+    start: str = "2019-01-01",
+    end: str | None = None,
+    csv_path: str | Path | None = None,
+    ticker: str = FX_YAHOO_TICKER,
+    seed: int = 7,
+    use_cache: bool = True,
+) -> pd.Series:
+    """원/달러 환율(1달러당 원) 시계열. source: 'yahoo' | 'csv' | 'synthetic'.
+
+    csv 는 첫 열 날짜, 값은 'USDKRW' 열(없으면 첫 번째 열).
+    """
+    if source == "synthetic":
+        return synthetic_fx(seed=seed)
+    if source == "csv":
+        if csv_path is None:
+            raise ValueError("source='csv' 에는 csv_path 가 필요하다")
+        df = pd.read_csv(csv_path, index_col=0, parse_dates=True).sort_index()
+        col = "USDKRW" if "USDKRW" in df.columns else df.columns[0]
+        return df[col].astype(float).dropna().rename("USDKRW")
+    if source != "yahoo":
+        raise ValueError(f"unknown fx source: {source}")
+    name = "fx_yahoo_" + format(zlib.crc32(ticker.encode()), "08x")
+    if use_cache:
+        cached = _read_cache(name, max_age_days=1.0)
+        if cached is not None:
+            return cached.iloc[:, 0].rename("USDKRW")
+    import yfinance as yf  # lazy import
+
+    raw = yf.download(ticker, start=start, end=end, auto_adjust=True, progress=False)
+    close = raw["Close"]
+    ser = (close.iloc[:, 0] if isinstance(close, pd.DataFrame) else close).dropna().rename("USDKRW")
+    ser.to_frame().to_csv(_cache_path(name))
+    return ser

@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "rates-barbell"
-version = "0.1.0"
+version = "0.2.0"
 description = "금리 시나리오별 채권 ETF 손익과 주식+채권 바벨 비중 계산기"
 readme = "README.md"
 requires-python = ">=3.10"

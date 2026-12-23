@@ -105,3 +105,39 @@ def horizon_return_full(
     received = float(np.sum(cf[t <= horizon + 1e-9]))
     p1 = price(coupon, maturity - horizon, y1, freq)
     return (p1 + received) / p0 - 1.0
+
+
+def ladder_rungs(
+    maturities,
+    weights,
+    yield_fn,
+    duration: float | None = None,
+    convex: float | None = None,
+    freq: int = 2,
+) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
+    """ETF 를 액면가 채권 사다리(만기 m_i, 시가 비중 w_i)로 나타낸다.
+
+    돌려주는 값: (만기, 비중, 구간별 수정듀레이션 D_i, 구간별 컨벡시티 C_i).
+    포트폴리오 듀레이션 = sum w_i D_i, 컨벡시티 = sum w_i C_i (시가 가중, Fabozzi ch. 4).
+    같은 듀레이션의 단일 채권보다 컨벡시티가 큰 것은 만기가 흩어져 있기 때문이다 (Tuckman ch. 4,
+    barbell vs bullet). 그래서 컨벡시티 공시값이 없을 때 단일 채권 추정보다 이 값이 덜 과소하다.
+
+    duration 을 주면 sum w_i D_i 가 그 값이 되도록 D_i 를 k 배, C_i 를 k^2 배 한다
+    (무이표채에서 C ~ D^2 인 관계를 따른 근사). convex 를 주면 sum w_i C_i 를 그 값에 맞춘다.
+    """
+    m = np.asarray(maturities, dtype=float)
+    w = np.asarray(weights, dtype=float)
+    if m.ndim != 1 or m.shape != w.shape or len(m) == 0:
+        raise ValueError("maturities 와 weights 는 길이가 같은 1차원이어야 한다")
+    if np.any(w < 0) or w.sum() <= 0 or np.any(m <= 0):
+        raise ValueError("비중은 0 이상(합 > 0), 만기는 양수")
+    w = w / w.sum()
+    ys = [float(yield_fn(float(t))) for t in m]
+    D = np.array([modified_duration(y, float(t), y, freq) for t, y in zip(m, ys)])
+    C = np.array([convexity(y, float(t), y, freq) for t, y in zip(m, ys)])
+    if duration is not None:
+        k = float(duration) / float(w @ D)
+        D, C = D * k, C * k * k
+    if convex is not None:
+        C = C * (float(convex) / float(w @ C))
+    return m, w, D, C

@@ -73,7 +73,7 @@ def test_build_report_demo_numbers():
     r = build_report(load_config(), demo=True)
     assert r.demo and r.mix.feasible and r.mix.worst_loss >= -r.loss_limit
     assert set(r.grid.index) == set(r.duration_table.index) and len(r.grid) == 7
-    assert (r.duration_table["gap"].abs() < 0.5).all()
+    assert ((r.duration_table["empirical"] / r.duration_table["model"] - 1).abs() < 0.06).all()
     assert all(v < 1.0 for v in r.curve_rmse_bp.values())
     # 합성 데이터는 끝 구간에서 주식-채권 상관이 양수가 되도록 만들었다
     assert r.corr["current"] > 0.1
