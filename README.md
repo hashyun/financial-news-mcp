@@ -13,7 +13,7 @@
 | 5 | [tail-risk-allocation](projects/tail-risk-allocation) | 불확실성 국면별 꼬리위험(GPD) 추정 → 꼬리위험 예산 배분 |
 | 묶음 | [portfolio-hub](projects/portfolio-hub) | 보유 내역을 한 번 가져와 5개 형식으로 내보내고, 5개 결과를 휴대폰용 월간 브리프 한 장으로 합침 |
 
-공통 규칙은 [CONVENTIONS.md](CONVENTIONS.md), 이전 MCP 서버 코드는 [legacy/](legacy)에 있다.
+실데이터로 처음 돌리는 순서는 [RUNBOOK.md](RUNBOOK.md), 공통 규칙은 [CONVENTIONS.md](CONVENTIONS.md), 이전 MCP 서버 코드는 [legacy/](legacy)에 있다.
 
 ## 실행
 

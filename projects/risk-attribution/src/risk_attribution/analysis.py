@@ -16,7 +16,7 @@ import pandas as pd
 from . import TRADING_DAYS, backtest as bt, stress as st
 from .config import CASH, PortfolioConfig, resolve_weights
 from .covariance import ledoit_wolf
-from .data import SYNTHETIC_DEFAULT_END, SYNTHETIC_FACTORS, load_prices, to_returns
+from .data import SYNTHETIC_DEFAULT_END, SYNTHETIC_FACTORS, load_prices, long_gaps, to_returns
 from .decomposition import es_contributions_historical, vol_contributions
 from .drawdown import bootstrap_max_drawdown, cdar, cdar_contributions, max_drawdown_info
 from .dynamic import compare_cov_models, rolling_beta, rolling_contributions
@@ -211,6 +211,10 @@ def load_market(cfg: PortfolioConfig, extra: dict[str, str | None] | None = None
             warn(f"헤지 수단 {hedge_ticker} 시세를 받지 못해 벤치마크를 지수 대용으로 썼다 ({err})")
             hedge_ticker, hedge_kind = bench, "index"
 
+    gaps = long_gaps(prices)
+    if gaps:
+        warn("시세가 6거래일 이상 비어 있던 구간이 있다 (거래정지 등). 공백은 직전 가격으로 채우고 재개일 수익률은 "
+             "공백 전 가격 대비로 계산했다: " + ", ".join(f"{t}({n}일)" for t, n in gaps.items()))
     raw = to_returns(prices)
     fx_rets = pd.DataFrame({c: raw[tk] for c, tk in fx_ticker.items()}, index=raw.index)
     local = raw[tickers]
@@ -421,6 +425,12 @@ def analyze(m: Market, weights: pd.Series, cash: float, value: float | None, *, 
     late = first_valid[first_valid > rets.index[0] + pd.Timedelta(days=30)]
     if len(late):
         warn("상장·데이터 시작이 늦어 공통 표본을 줄인 종목: " + ", ".join(f"{m.labels[t]}({d0:%Y-%m-%d})" for t, d0 in late.items()))
+
+    last_valid = rets[tickers].apply(lambda s: s.last_valid_index())
+    stale = last_valid[last_valid < rets.index[-1]]
+    if len(stale):
+        warn("마지막 시세가 표본 끝보다 이른 종목이 있어 기준일이 앞당겨졌다 (거래정지·상장폐지·시세 누락 확인): "
+             + ", ".join(f"{m.labels[t]}({d1:%Y-%m-%d})" for t, d1 in stale.items()))
 
     W = min(cfg.risk.window, len(core))
     est = core.iloc[-W:]

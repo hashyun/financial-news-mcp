@@ -52,7 +52,7 @@ def _detail(a: Analysis) -> dict[str, Any]:
     out: dict[str, Any] = {
         "cash_weight": a.cash,
         "holdings": {_key(a, t): {**({} if a.synthetic else {"name": a.label(t)}),
-                                  "weight": h.loc[t, "weight"], "beta": h.loc[t, "beta"],
+                                  "weight": round(float(h.loc[t, "weight"]), 3), "beta": h.loc[t, "beta"],
                                   "vol_share": h.loc[t, "vol_pct"], "es_share": h.loc[t, "es_pct"],
                                   "trim_step": a.trim.loc[t, "step"], "trim_d_es": h.loc[t, "trim_d_es"],
                                   "trim_d_vol": h.loc[t, "trim_d_vol"]} for t in held},
@@ -128,7 +128,7 @@ def report_json(a: Analysis, report_path: str | Path | None = None) -> dict[str,
     # (tracking error and the rest are under detail)
     signals: dict[str, Any] = {
         "최대 위험 종목": d["label"],
-        "최대 위험 종목 비중": d["weight"],
+        "최대 위험 종목 비중": round(float(d["weight"]), 3),
         "최대 위험 종목 변동성 기여 비율": d["vol_pct"],
         "연 변동성": e["vol_portfolio"],
         "베타": e["beta"],
@@ -155,16 +155,22 @@ def report_json(a: Analysis, report_path: str | Path | None = None) -> dict[str,
     })
 
 
+def _w3(x: Any) -> float:
+    """비중은 소수 셋째 자리까지만 내보낸다. 수량 단위 거래나 수량으로 적은 보유에서 정밀한 비중과
+    공개 가격을 나누면 평가액을 되짚을 수 있기 때문이다."""
+    return round(float(x), 3)
+
+
 def whatif_json(w: WhatIf, report_path: str | Path | None = None) -> dict[str, Any]:
     b, a = w.before, w.after
     metrics = {name: {"before": v0, "after": v1, "change": v1 - v0}
                for (name, v0, _), (_, v1, _) in zip(whatif_metrics(b), whatif_metrics(a))}
     tickers = [t for t in a.weights.index if a.weights[t] > 0 or b.weights[t] > 0]
     signals = {
-        "trades": [{"holding": "현금" if t["ticker"] == CASH else _key(a, t["ticker"]), "weight_before": t["before"],
-                    "weight_after": t["after"], "change": t["change"]} for t in w.trades],
+        "trades": [{"holding": "현금" if t["ticker"] == CASH else _key(a, t["ticker"]), "weight_before": _w3(t["before"]),
+                    "weight_after": _w3(t["after"]), "change": _w3(t["change"])} for t in w.trades],
         "metrics": metrics,
-        "holdings": {_key(a, t): {"weight": [b.weights[t], a.weights[t]],
+        "holdings": {_key(a, t): {"weight": [_w3(b.weights[t]), _w3(a.weights[t])],
                                   "vol_share": [b.holdings.loc[t, "vol_pct"], a.holdings.loc[t, "vol_pct"]],
                                   "es_share": [b.holdings.loc[t, "es_pct"], a.holdings.loc[t, "es_pct"]]} for t in tickers},
         "stress": ([{"name": s0["name"], "before": s0["portfolio_return"], "after": s1["portfolio_return"]}

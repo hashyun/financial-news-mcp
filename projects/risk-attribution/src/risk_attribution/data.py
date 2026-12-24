@@ -171,4 +171,24 @@ def to_returns(prices: pd.DataFrame, ffill_limit: int = 5) -> pd.DataFrame:
 
     Simple (not log) returns are used so that portfolio return = sum_i w_i r_i holds exactly.
     """
-    return prices.ffill(limit=ffill_limit).pct_change(fill_method=None).iloc[1:]
+    # 중간 공백(거래정지·휴장)은 길이와 상관없이 직전 가격으로 채운다. 그래야 재개일 수익률이
+    # 공백 전 가격 대비로 계산돼 급락·급등이 표본에서 사라지지 않는다. 시작 전과 마지막 가격
+    # 이후는 채우지 않는다 (상장 전·거래 종료를 0% 수익률로 위장하지 않기 위해).
+    # ffill_limit 은 이전 버전과의 호환을 위해 남겨 둔 인자이며 더는 쓰지 않는다.
+    filled = prices.ffill().where(prices.bfill().notna())
+    return filled.pct_change(fill_method=None).iloc[1:]
+
+
+def long_gaps(prices: pd.DataFrame, min_rows: int = 6) -> dict[str, int]:
+    """Longest interior run of missing prices per column, for columns where it is >= min_rows."""
+    out: dict[str, int] = {}
+    for col in prices.columns:
+        s = prices[col]
+        inside = s.ffill().notna() & s.bfill().notna()
+        miss = (s.isna() & inside).astype(int)
+        if not miss.any():
+            continue
+        run = miss.groupby((miss == 0).cumsum()).cumsum().max()
+        if run >= min_rows:
+            out[str(col)] = int(run)
+    return out

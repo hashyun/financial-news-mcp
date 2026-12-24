@@ -82,10 +82,18 @@ def modified_es_multiplier(z, level: float, skew, exkurt, operational: bool = Tr
     return np.maximum(e, g) if operational else e
 
 
-def cornish_fisher_valid(skew: float, exkurt: float) -> bool:
-    """Monotonicity domain of the CF quantile (Maillard 2012, "A user's guide to the Cornish Fisher
-    expansion"): the derivative of z_cf in z must stay positive, i.e. S^2/9 - 4 (K/8 - S^2/6)(1 - K/8 + 5S^2/36) <= 0."""
-    return bool(skew ** 2 / 9 - 4 * (exkurt / 8 - skew ** 2 / 6) * (1 - exkurt / 8 + 5 * skew ** 2 / 36) <= 0)
+def cornish_fisher_valid(skew: float, exkurt: float, z_max: float = 4.0) -> bool:
+    """Is the Cornish-Fisher quantile monotone over the range actually used (|z| <= z_max)?
+
+    z_cf = z + (z^2-1) S/6 + (z^3-3z) K/24 - (2z^3-5z) S^2/36, so
+    dz_cf/dz = 1 + z S/3 + (z^2-1) K/8 - (6z^2-5) S^2/36.
+    The global condition (Maillard 2012) fails for any slightly negative excess kurtosis even when the
+    quantile only turns back far outside every confidence level in use, which made the warning fire on
+    most normal samples. Checking the derivative on |z| <= 4 (beyond the 99.99% level) avoids that.
+    """
+    z = np.linspace(-z_max, z_max, 801)
+    d = 1.0 + z * skew / 3.0 + (z ** 2 - 1.0) * exkurt / 8.0 - (6.0 * z ** 2 - 5.0) * skew ** 2 / 36.0
+    return bool(d.min() > 0.0)
 
 
 def cornish_fisher_domain_note(returns) -> str | None:
@@ -95,7 +103,7 @@ def cornish_fisher_domain_note(returns) -> str | None:
     sk, ku = float(stats.skew(losses)), float(stats.kurtosis(losses))
     if cornish_fisher_valid(sk, ku):
         return None
-    return (f"수정 VaR/ES (Cornish-Fisher): 손실 왜도 {sk:.2f}, 초과첨도 {ku:.2f} 가 전개식이 단조인 영역 밖이다. "
+    return (f"수정 VaR/ES (Cornish-Fisher): 손실 왜도 {sk:.2f}, 초과첨도 {ku:.2f} 가 쓰는 범위(|z| ≤ 4)에서 전개식이 단조가 아니다. "
             "이 행의 수치는 참고용으로도 믿기 어렵다 (Maillard 2012)")
 
 
