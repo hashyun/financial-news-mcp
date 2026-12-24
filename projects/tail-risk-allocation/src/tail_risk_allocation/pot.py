@@ -33,6 +33,9 @@ def gpd_var(q, u: float, xi: float, beta: float, zeta: float):
         out = u - beta * np.log(c)
     else:
         out = u + beta / xi * (c ** (-xi) - 1.0)
+    # POT 추정량은 임계값 위에서만 성립한다. 초과확률 zeta 가 1-q 보다 작으면(수준 q 가 임계값 아래)
+    # 식이 임계값 아래로 외삽돼 틀린 값이 조용히 나온다 (독립 검수 2026-12). 그 경우 NaN 을 돌려준다.
+    out = np.where(c > 1.0, np.nan, out)
     return float(out) if out.ndim == 0 else out
 
 

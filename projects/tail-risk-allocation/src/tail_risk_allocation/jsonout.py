@@ -74,7 +74,7 @@ def _tail_line(a: Analysis) -> tuple[str, dict]:
     if cur == calm:
         line = f"{who} 1일 ES {_level_label(q)}: {pct(now)} (지금이 평온 국면)"
     else:
-        line = f"{who} 1일 ES {_level_label(q)}: 지금 {pct(now)} vs 평온 국면 {pct(base)} ({ratio:.2f}배)"
+        line = f"{who} 1일 ES {_level_label(q)}: 지금 국면 평균 {pct(now)} vs 평온 국면 {pct(base)} ({ratio:.2f}배)"
     return line, {"who": who, "level": q, "es_now": now, "es_calm": base, "ratio_now_over_calm": ratio}
 
 

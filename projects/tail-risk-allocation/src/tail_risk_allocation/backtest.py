@@ -289,6 +289,12 @@ def walk_forward_var(
     if n <= window + 1:
         raise ValueError(f"need more than window + 1 = {window + 1} observations, got {n}")
     methods = tuple(m for m in methods if m not in COVARIATE_METHODS or covariate is not None)
+    # 국면별 초과확률이 1-q 보다 작은 날에는 국면 꼬리가 그 수준에 닿지 않아 풀링 꼬리로 대신한다.
+    # 그 대체는 기준 방법이 같이 돌 때만 가능하므로, 빠져 있으면 조용히 틀린 VaR 을 내지 않고 멈춘다.
+    if any(m in REGIME_METHODS for m in methods) and "evt" not in methods:
+        raise ValueError("국면 방법(regime_evt, regime_shrunk, regime_smooth)은 'evt' 와 함께 지정해야 한다")
+    if "garch_regime" in methods and "garch_evt" not in methods:
+        raise ValueError("'garch_regime' 은 'garch_evt' 와 함께 지정해야 한다")
     need_regimes = any(m in REGIME_METHODS for m in methods)
     cov = covariate.reindex(r.index).to_numpy(dtype=float) if covariate is not None else None
     var = {(m, q): np.full(n, np.nan) for m in methods for q in levels}

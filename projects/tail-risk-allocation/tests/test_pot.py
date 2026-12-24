@@ -104,3 +104,12 @@ def test_declustered_fit_keeps_marginal_exceedance_rate(rng):
     assert decl.zeta == plain.zeta
     assert decl.gpd.n < plain.gpd.n
     assert decl.extremal_index < 0.8
+
+
+def test_gpd_var_below_threshold_is_nan_not_extrapolated():
+    """검수 2026-12: zeta < 1-q 이면 임계값 아래로 외삽한 값이 조용히 나오던 결함."""
+    import numpy as np
+    from tail_risk_allocation.pot import gpd_es, gpd_var
+    assert np.isnan(gpd_var(0.99, u=1.0, xi=0.2, beta=0.5, zeta=0.004))
+    assert np.isnan(gpd_es(0.99, u=1.0, xi=0.2, beta=0.5, zeta=0.004))
+    assert gpd_var(0.99, u=1.0, xi=0.2, beta=0.5, zeta=0.05) > 1.0
