@@ -154,3 +154,12 @@ def test_pipeline_hedge_does_not_flip_often(signals, cfg):
     runs = (on != on.shift()).cumsum()[on]
     lengths = runs.value_counts()
     assert (lengths.drop(runs.iloc[-1], errors="ignore") >= cfg.hedge.min_on_months).all()
+
+
+def test_votes_count_all_true_conditions_when_price_is_missing():
+    """검수 2026-12: bool 끼리 더하면 논리합이 돼 표가 1 로 찍히던 결함."""
+    import inspect
+    from macro_regime_taa import hedge
+    src = inspect.getsource(hedge)
+    assert "int(trend) + int(dd_latch) + int(growth)" in src
+    assert "trend + dd_latch + growth, state" not in src

@@ -6,7 +6,8 @@
 - Brier 점수: mean((p - o)^2), o 는 0/1 실현값. 작을수록 좋다 (Brier 1950, Monthly Weather Review 78(1)).
 - 기술 점수 (Brier skill score): 1 - BS / BS_ref, BS_ref 는 항상 표본 빈도를 내는 예측의 점수.
   0 보다 크면 "늘 평균 빈도만 말하는 것"보다 낫다는 뜻이다.
-- 분해 (Murphy 1973): BS = 신뢰도(reliability) - 분해능(resolution) + 불확실성(uncertainty).
+- 분해 (Murphy 1973): BS ≈ 신뢰도(reliability) - 분해능(resolution) + 불확실성(uncertainty).
+  확률을 구간으로 묶어 계산하므로 구간 안 분산 항만큼 어긋난다 (데모에서 최대 0.004). 이산 예측에서만 정확히 성립한다.
   신뢰도 항이 0 에 가까울수록 확률이 실현 빈도와 맞는다.
 
 실현값

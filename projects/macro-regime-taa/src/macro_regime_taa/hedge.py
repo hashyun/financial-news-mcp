@@ -67,7 +67,7 @@ def hedge_signal(benchmark: pd.Series, p_growth_up: pd.Series, params: HedgePara
     state, age = False, 0
     for t in range(n):
         if np.isnan(p[t]):  # 지수 값이 없으면 직전 상태를 유지
-            c[t], votes[t], on[t], months_on[t] = (trend, dd_latch, growth), trend + dd_latch + growth, state, age
+            c[t], votes[t], on[t], months_on[t] = (trend, dd_latch, growth), int(trend) + int(dd_latch) + int(growth), state, age
             ratio[t] = ratio[t - 1] if t else 0.0
             continue
         trend = _latch(trend, p[t] < s[t], p[t] > s[t] * (1.0 + params.sma_exit_buffer))
