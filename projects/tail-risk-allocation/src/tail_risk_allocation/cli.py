@@ -1,4 +1,4 @@
-"""Command line: ``python -m tail_risk_allocation report [--demo] [--config PATH] [--portfolio PATH]``."""
+"""Command line: ``python -m tail_risk_allocation report [--demo] [--config PATH] [--portfolio PATH] [--json PATH]``."""
 from __future__ import annotations
 
 import argparse
@@ -7,6 +7,7 @@ from pathlib import Path
 
 from .analysis import resolve_portfolio_path, run_analysis
 from .config import load_config
+from .jsonout import read_previous, write_json
 from .report import render_summary, write_report
 
 
@@ -21,6 +22,8 @@ def build_parser() -> argparse.ArgumentParser:
                                          "or the shipped example with --demo")
     rep.add_argument("--out", default="out", help="output directory (default: out)")
     rep.add_argument("--plots", action="store_true", help="also save threshold diagnostic plots (needs matplotlib)")
+    rep.add_argument("--json", dest="json_path", help="also write the machine-readable summary to this path "
+                                                      "(an existing file there is read first as last month's result)")
     return parser
 
 
@@ -28,10 +31,13 @@ def main(argv: list[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
     cfg = load_config(args.config, demo=args.demo)
     pf_path = resolve_portfolio_path(args.portfolio, args.demo)
-    analysis = run_analysis(cfg, demo=args.demo, portfolio_path=pf_path)
+    previous = read_previous(args.json_path) if args.json_path else None
+    analysis = run_analysis(cfg, demo=args.demo, portfolio_path=pf_path, previous=previous)
     path = write_report(analysis, args.out)
     print(render_summary(analysis))
     print(f"\n리포트: {path}")
+    if args.json_path:
+        print(f"JSON: {write_json(analysis, args.json_path, report_path=path)}")
     if args.plots:
         from .plots import threshold_diagnostics
 

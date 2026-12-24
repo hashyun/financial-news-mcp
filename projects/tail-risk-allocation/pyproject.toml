@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "tail-risk-allocation"
-version = "0.1.0"
+version = "0.2.0"
 description = "Regime-dependent extreme value tail estimates (GPD) and tail-risk-based asset allocation"
 readme = "README.md"
 requires-python = ">=3.10"

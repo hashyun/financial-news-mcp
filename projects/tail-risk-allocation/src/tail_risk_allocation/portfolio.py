@@ -15,10 +15,12 @@ import yaml
 
 from .allocation import es_contributions, portfolio_var_es
 from .conditional import fit_conditional_evt
-from .pot import es_ci_profile, var_ci_profile
-from .regimes import RegimeLabels, RegimeTails, fit_regime_tails, lr_test_equal_tails
+from .pooling import ShrinkageChoice, fit_regime_tails_shrunk, shrunk_interval
+from .pot import TailFit, es_ci_profile, var_ci_profile
+from .regimes import (RegimeLabels, RegimeTails, fit_regime_tails, lr_test_equal_tails,
+                      shift_calibrated_tests)
 from .scenarios import filter_panel, simulate_scenarios
-from .threshold import select_threshold
+from .threshold import ThresholdChoice, select_threshold
 
 CASH = "CASH"
 
@@ -83,7 +85,7 @@ class PortfolioReport:
     currency: str
     threshold_quantile: float
     tails: RegimeTails
-    risk: pd.DataFrame  # index (regime, level): VaR, ES with interval ends, as fractions
+    risk: pd.DataFrame  # index (regime, level): VaR, ES with interval ends, as fractions (each regime on its own)
     conditional: pd.DataFrame  # index level: one-day-ahead VaR, ES given current volatility
     contributions: pd.DataFrame  # per holding: weight, ES share now, ES share in calm regime
     test: object
@@ -91,6 +93,13 @@ class PortfolioReport:
     calm: str
     sample: tuple[pd.Timestamp, pd.Timestamp, int]
     notes: list[str] = field(default_factory=list)
+    choice: ThresholdChoice | None = None
+    shrunk: dict[str, TailFit] = field(default_factory=dict)  # partially pooled fit per regime
+    risk_shrunk: pd.DataFrame = field(default_factory=pd.DataFrame)  # same layout as ``risk``
+    shrinkage: ShrinkageChoice | None = None
+    shift_p: float = float("nan")  # dependence-robust p-value of the regime difference
+    engines: pd.DataFrame = field(default_factory=pd.DataFrame)  # scenario ES by engine (current regime)
+    returns: pd.Series | None = field(default=None, repr=False)  # pseudo-history used
 
 
 def portfolio_returns(returns: pd.DataFrame, weights: pd.Series) -> pd.Series:
@@ -105,25 +114,34 @@ def analyse_portfolio(
     regimes: RegimeLabels,
     levels: tuple[float, ...] = (0.99, 0.995),
     ci_level: float = 0.95,
-    threshold_method: str = "stability",
+    threshold_method: str = "forward_stop",
     threshold_quantile: float = 0.90,
     threshold_min_exceedances: int = 100,
     min_exceedances: int = 25,
     vol_model: str = "ewma",
-    cond_vol_model: str = "ewma",
+    cond_vol_model: str = "ar1_garch",
     n_sims: int = 20000,
     contribution_level: float = 0.99,
     seed: int = 0,
+    threshold_alpha: float = 0.10,
+    threshold_bootstrap: int = 200,
+    shrinkage: ShrinkageChoice | None = None,
+    shift_tests: int = 0,
+    engines: tuple[str, ...] = ("fhs", "t_copula"),
 ) -> PortfolioReport:
     """EVT VaR/ES of the portfolio by regime and each holding's share of tail risk.
 
     * VaR and ES by regime: POT on the pseudo-history of portfolio losses with
-      a common threshold and regime-specific GPD, profile-likelihood intervals.
+      a common threshold.  ``risk`` has each regime fitted on its own with
+      profile-likelihood intervals; ``risk_shrunk`` has the partially pooled
+      fit (``pooling.py``) with the shrinkage in ``shrinkage`` (default: 50
+      pseudo-exceedances for both parts if none is passed).
     * One-day-ahead figures: conditional EVT on the same series (``cond_vol_model``).
     * ``vol_model`` is the filter behind the contribution scenarios.
     * Contributions: Euler ES contributions on regime scenarios
       (``scenarios.simulate_scenarios``).  They are shares of the scenario ES,
       which is close to but not identical to the univariate EVT figure.
+    * ``engines``: scenario ES of the current weights under each dependence engine.
     """
     weights = portfolio.weights
     risky = [c for c in returns.columns if c in weights.index]
@@ -135,12 +153,16 @@ def analyse_portfolio(
     loss = -pr.to_numpy()
 
     choice = select_threshold(loss, method=threshold_method, quantile=threshold_quantile,
-                              min_exceedances=threshold_min_exceedances)
+                              min_exceedances=threshold_min_exceedances, alpha=threshold_alpha,
+                              n_boot=threshold_bootstrap, seed=seed)
     tails = fit_regime_tails(loss, labels.to_numpy(), choice.threshold, regimes.names,
                              min_exceedances=min_exceedances)
+    shrinkage = shrinkage or ShrinkageChoice(50.0, 50.0, "default")
+    shrunk = fit_regime_tails_shrunk(loss, labels.to_numpy(), choice.threshold, regimes.names,
+                                     shrinkage.lam_gpd, shrinkage.lam_rate)
     current = str(labels.iloc[-1])
     calm = regimes.names[0]
-    rows = {}
+    rows, rows_s = {}, {}
     for name, fit in tails.by_regime.items():
         for q in levels:
             if q < 1.0 - fit.zeta:
@@ -151,8 +173,18 @@ def analyse_portfolio(
                                "ES": fit.es(q), "ES_lo": e_lo, "ES_hi": e_hi,
                                "n": fit.n, "n_exc": fit.n_exc, "xi": fit.xi,
                                "pooled_params": fit.pooled_params}
+    for name, fit in shrunk.items():
+        for q in levels:
+            if q < 1.0 - fit.zeta:
+                continue
+            iv = shrunk_interval(fit, q, ci_level, seed=seed)
+            rows_s[(name, q)] = {"VaR": fit.var(q), "VaR_lo": iv["var"][0], "VaR_hi": iv["var"][1],
+                                 "ES": fit.es(q), "ES_lo": iv["es"][0], "ES_hi": iv["es"][1],
+                                 "n": fit.n, "n_exc": fit.n_exc, "xi": fit.xi, "zeta": fit.zeta}
     risk = pd.DataFrame(rows).T
     risk.index.names = ["regime", "level"]
+    risk_shrunk = pd.DataFrame(rows_s).T
+    risk_shrunk.index.names = ["regime", "level"]
 
     cond = fit_conditional_evt(np.log1p(pr.to_numpy()), vol_model=cond_vol_model)
     conditional = pd.DataFrame(
@@ -163,6 +195,8 @@ def analyse_portfolio(
     w_vec = w_risky.to_numpy(dtype=float)
     shares = {}
     notes = []
+    if choice.all_rejected:
+        notes.append("임계값 후보가 모두 적합도 검정에서 기각됨. 고정 분위수로 대신했고 GPD 적합은 그림으로 확인해야 한다")
     for tag, regime, mode in (("current", current, "current"), ("calm", calm, "regime")):
         sc = simulate_scenarios(panel, labels, regime, n_sims=n_sims, vol_mode=mode, seed=seed)
         if sc.pooled_fallback:
@@ -176,10 +210,27 @@ def analyse_portfolio(
         shares[f"standalone_ES_{tag}"] = pd.Series(stand, index=risky)
     contributions = pd.DataFrame({"weight": weights, **shares}).reindex(weights.index).fillna(
         {c: 0.0 for c in shares})
+    eng_rows = {}
+    for eng in engines:
+        try:
+            sc = simulate_scenarios(panel, labels, current, n_sims=n_sims, vol_mode="current", seed=seed,
+                                    engine=eng)
+        except ValueError as exc:
+            notes.append(f"{eng} 시나리오 생략: {exc}")
+            continue
+        eng_rows[eng] = {f"ES_{q}": portfolio_var_es(sc.returns, w_vec, q)[1] for q in levels}
+        if sc.copula is not None:
+            eng_rows[eng]["nu"] = sc.copula.nu
     test = lr_test_equal_tails(tails.excesses(), "joint", n_boot=0)
+    shift_p = float("nan")
+    if shift_tests > 0:
+        shift_p = shift_calibrated_tests(loss, labels.to_numpy(), choice.threshold, regimes.names,
+                                         n_shift=shift_tests, seed=seed)["joint"]
     return PortfolioReport(
         weights=weights, total=portfolio.total, currency=portfolio.base_currency,
         threshold_quantile=choice.quantile, tails=tails, risk=risk, conditional=conditional,
         contributions=contributions, test=test, current=current, calm=calm,
-        sample=(pr.index[0], pr.index[-1], len(pr)), notes=notes,
+        sample=(pr.index[0], pr.index[-1], len(pr)), notes=notes, choice=choice, shrunk=shrunk,
+        risk_shrunk=risk_shrunk, shrinkage=shrinkage, shift_p=shift_p,
+        engines=pd.DataFrame(eng_rows).T, returns=pr,
     )

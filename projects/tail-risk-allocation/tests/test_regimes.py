@@ -3,8 +3,9 @@ import pandas as pd
 import pytest
 
 from tail_risk_allocation.gpd import gpd_rvs
-from tail_risk_allocation.regimes import (current_run_length, exceedance_rate_test, fit_regime_tails,
-                                          lr_test_equal_tails, prepare_uncertainty, quantile_regimes)
+from tail_risk_allocation.regimes import (_common_shape_fit, _common_shape_grid, current_run_length,
+                                          exceedance_rate_test, fit_regime_tails, lr_test_equal_tails,
+                                          prepare_uncertainty, quantile_regimes, shift_calibrated_tests)
 
 
 def test_quantile_regimes_shares_and_assign():
@@ -102,7 +103,7 @@ def test_fit_regime_tails_and_fallback(rng):
 
 
 def test_synthetic_market_regimes_differ(market, regimes):
-    x = -market.returns["US_BOND"].to_numpy()
+    x = -market.returns["KR_EQ"].to_numpy()  # an asset whose loss tail is planted to change with the state
     u = float(np.quantile(x, 0.9))
     # with the true latent state the planted difference is detected ...
     names = ["calm", "elevated", "stress"]
@@ -115,3 +116,71 @@ def test_synthetic_market_regimes_differ(market, regimes):
     tails = fit_regime_tails(x[keep], regimes.labels.to_numpy()[keep], u, regimes.names)
     assert tails.by_regime["stress"].es(0.99) > tails.by_regime["calm"].es(0.99)
     assert tails.by_regime["stress"].zeta > tails.by_regime["calm"].zeta
+
+
+def test_common_shape_fit_and_bootstrap_for_both_tests(rng):
+    groups = [gpd_rvs(0.2, 1.0, 120, rng), gpd_rvs(0.2, 2.0, 80, rng), gpd_rvs(0.2, 1.5, 60, rng)]
+    xi_a, ll_a = _common_shape_fit(groups, (-0.5, 2.0))   # quasi-Newton with analytic scores
+    xi_b, ll_b = _common_shape_grid(groups, (-0.5, 2.0))  # grid with the scale profiled out
+    assert xi_a == pytest.approx(xi_b, abs=1e-4) and ll_a == pytest.approx(ll_b, abs=1e-6)
+    g = dict(zip("abc", groups))
+    shape = lr_test_equal_tails(g, "shape", n_boot=60, seed=1)
+    joint = lr_test_equal_tails(g, "joint", n_boot=200, seed=1)
+    assert shape.pvalue > 0.05 and shape.pvalue_boot > 0.05      # same shape: not rejected
+    assert joint.pvalue < 0.01 and joint.pvalue_boot < 0.02       # different scale: rejected
+    assert lr_test_equal_tails(g, "joint", n_boot=200, seed=1).pvalue_boot == joint.pvalue_boot
+
+
+def test_bootstrap_calibration_corrects_the_small_sample_size():
+    rng = np.random.default_rng(11)
+    reps, chi2, boot = 160, 0, 0
+    for i in range(reps):
+        g = {"a": gpd_rvs(0.2, 1.0, 50, rng), "b": gpd_rvs(0.2, 1.0, 35, rng), "c": gpd_rvs(0.2, 1.0, 25, rng)}
+        t = lr_test_equal_tails(g, "joint", n_boot=99, seed=i)
+        chi2 += t.pvalue < 0.05
+        boot += t.pvalue_boot < 0.05
+    assert boot <= chi2            # the chi-square reference over-rejects with a few dozen exceedances
+    assert boot / reps <= 0.11     # nominal 5%
+
+
+def test_shift_calibrated_tests_statistics_and_behaviour(rng):
+    n = 4000
+    names = ["calm", "stress"]
+    run = (np.sin(np.arange(n) / 60.0) > 0.4)
+    lab = np.where(run, "stress", "calm").astype(object)
+    planted = np.where(run, gpd_rvs(0.3, 2.0, n, rng), gpd_rvs(0.05, 1.0, n, rng))
+    u = float(np.quantile(planted, 0.9))
+    out = shift_calibrated_tests(planted, lab, u, names, n_shift=99, seed=1)
+    tails = fit_regime_tails(planted, lab, u, names)
+    # the statistics are the ordinary ones; only the reference distribution changes
+    assert out["lr_stat"] == pytest.approx(lr_test_equal_tails(tails.excesses(), "joint").stat, rel=1e-6)
+    assert out["rate_stat"] == pytest.approx(exceedance_rate_test(tails).stat, rel=1e-9)
+    assert out["joint"] == pytest.approx(0.01) and out["rate"] == pytest.approx(0.01) and out["n_shift"] == 99
+    # labels unrelated to the losses: p-values are not small
+    null = gpd_rvs(0.2, 1.0, n, rng)
+    p = shift_calibrated_tests(null, lab, float(np.quantile(null, 0.9)), names, n_shift=99, seed=2)
+    assert p["joint"] > 0.02 and p["rate"] > 0.02
+    assert np.isnan(shift_calibrated_tests(null[:60], lab[:60], 10.0, names)["joint"])  # no exceedances
+
+
+def test_shift_calibration_is_not_fooled_by_clustering():
+    # volatility clusters + persistent labels, independent of each other: chi-square over-rejects
+    from scipy import stats as st
+
+    rng = np.random.default_rng(5)
+    names = ["calm", "stress"]
+    reps, chi2, shift = 60, 0, 0
+    for i in range(reps):
+        n = 2500
+        z = st.t.rvs(6, size=n, random_state=rng)
+        x = np.empty(n)
+        s2 = 1.0
+        for t in range(n):
+            x[t] = np.sqrt(s2) * z[t]
+            s2 = 0.02 + 0.10 * x[t] ** 2 + 0.88 * s2
+        lab = np.where(np.sin(np.arange(n) / 80.0 + rng.uniform(0, 6.28)) > 0.3, "stress", "calm").astype(object)
+        u = float(np.quantile(x, 0.9))
+        chi2 += exceedance_rate_test(fit_regime_tails(x, lab, u, names)).pvalue <= 0.05
+        shift += shift_calibrated_tests(x, lab, u, names, n_shift=99, seed=i)["rate"] <= 0.05
+    assert chi2 / reps > 0.25      # the independence-based test is badly over-sized here
+    assert shift / reps <= 0.15    # the shift-calibrated one stays near the nominal 5%

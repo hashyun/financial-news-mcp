@@ -162,16 +162,117 @@ def tail_risk_budget(
 # --------------------------------------------------------------------------- #
 # minimum CVaR
 # --------------------------------------------------------------------------- #
+def _cvar_cutting_plane(
+    R: np.ndarray, q: float, lo: np.ndarray, hi: np.ndarray, target_return: float | None,
+    w_prev: np.ndarray | None, turnover_penalty: float, max_turnover: float | None,
+    min_entropy: float | None, tol: float = 1e-7, max_iter: int = 500,
+) -> tuple[np.ndarray, float]:
+    """Minimise CVaR over all scenarios by aggregated cuts (Kuenzi-Bay & Mayer 2006).
+
+    F(w, a) = a + sum_k (L_k(w) - a)^+ / ((1 - q) N) is convex and piecewise
+    linear.  For any scenario subset K, F(w, a) >= a + sum_{k in K} (L_k(w) - a)
+    / ((1 - q) N), with equality when K = {k : L_k(w) > a}.  The master LP has
+    the weights, a and eta (plus turnover variables) and one row per cut; each
+    round adds the cut of the current tail set.  The optimum is the same as
+    the full Rockafellar-Uryasev LP, but the LP solved has a few dozen rows
+    instead of one per scenario, so every scenario can be used.
+
+    ``min_entropy`` adds the convex constraint -sum w_i log w_i >= min_entropy
+    by outer approximation: when the master solution violates it, the
+    constraint is linearised there (Kelley 1960) and the LP is solved again.
+
+    Stops when the true CVaR at the master solution exceeds the master value
+    by less than ``tol`` (relative); 1e-7 is about the feasibility tolerance of
+    the LP solver, and a tighter gap only makes it loop.
+    """
+    N, n = R.shape
+    denom = (1.0 - q) * N
+    use_turn = w_prev is not None and (turnover_penalty > 0 or max_turnover is not None)
+    nv = n + 2 + (n if use_turn else 0)  # w, a, eta, d
+    c = np.zeros(nv)
+    c[n] = c[n + 1] = 1.0
+    a_lo, a_hi = float(-R.max()), float(-R.min())
+    bounds = [(lo[i], hi[i]) for i in range(n)] + [(a_lo, a_hi), (0.0, None)]
+    rows: list[np.ndarray] = []
+    rhs: list[float] = []
+    if use_turn:
+        c[n + 2:] = turnover_penalty
+        bounds += [(0.0, None)] * n
+        for i in range(n):
+            up = np.zeros(nv)
+            up[i], up[n + 2 + i] = 1.0, -1.0
+            dn = np.zeros(nv)
+            dn[i], dn[n + 2 + i] = -1.0, -1.0
+            rows += [up, dn]
+            rhs += [float(w_prev[i]), -float(w_prev[i])]
+        if max_turnover is not None:
+            cap = np.zeros(nv)
+            cap[n + 2:] = 1.0
+            rows.append(cap)
+            rhs.append(float(max_turnover))
+    if target_return is not None:
+        tr = np.zeros(nv)
+        tr[:n] = -R.mean(axis=0)
+        rows.append(tr)
+        rhs.append(-float(target_return))
+    a_eq = np.zeros((1, nv))
+    a_eq[0, :n] = 1.0
+    w = np.full(n, 1.0 / n)
+    best = (w, np.inf)
+    last_tail = None
+    for _ in range(max_iter):
+        res = optimize.linprog(c, A_ub=np.array(rows) if rows else None, b_ub=np.array(rhs) if rows else None,
+                               A_eq=a_eq, b_eq=[1.0], bounds=bounds, method="highs")
+        if not res.success:
+            raise RuntimeError(f"min-CVaR master LP failed: {res.message}")
+        w, a, eta = res.x[:n], float(res.x[n]), float(res.x[n + 1])
+        added = False
+        if min_entropy is not None:
+            ws = np.maximum(w, 1e-9)
+            g = float(np.sum(ws * np.log(ws))) + min_entropy  # must be <= 0
+            if g > 1e-7:
+                row = np.zeros(nv)
+                row[:n] = np.log(ws) + 1.0
+                rows.append(row)
+                rhs.append(float(row[:n] @ ws - g))
+                added = True
+        losses = -R @ w
+        tail = losses > a
+        f_true = a + float(np.sum(losses[tail] - a)) / denom
+        if not added and f_true < best[1]:
+            best = (w.copy(), f_true)
+        same_cut = last_tail is not None and np.array_equal(tail, last_tail)
+        last_tail = tail
+        if f_true - (a + eta) > tol * max(1.0, abs(f_true)) and not (same_cut and not added):
+            row = np.zeros(nv)
+            row[:n] = -R[tail].sum(axis=0) / denom
+            row[n] = -tail.sum() / denom
+            row[n + 1] = -1.0
+            rows.append(row)
+            rhs.append(0.0)
+            added = True
+        if not added:
+            break
+    w = np.clip(best[0] if np.isfinite(best[1]) else w, lo, hi)
+    w = w / w.sum()
+    return w, portfolio_var_es(R, w, q)[1]
+
+
 def min_cvar(
     scenarios: np.ndarray,
     q: float = 0.975,
     lower: np.ndarray | float = 0.0,
     upper: np.ndarray | float = 1.0,
     target_return: float | None = None,
-    max_scenarios: int | None = 8000,
+    max_scenarios: int | None = None,
     seed: int | None = 0,
+    method: str = "cutting_plane",
+    w_prev: np.ndarray | None = None,
+    turnover_penalty: float = 0.0,
+    max_turnover: float | None = None,
+    min_effective_assets: float | None = None,
 ) -> tuple[np.ndarray, float]:
-    """Minimum-CVaR long-only weights by the Rockafellar-Uryasev linear program.
+    """Minimum-CVaR long-only weights.
 
     Rockafellar & Uryasev (2000), "Optimization of conditional value-at-risk",
     J. Risk 2(3), Section 3 (discretised problem):
@@ -180,9 +281,26 @@ def min_cvar(
         s.t.  u_k >= -R_k . w - a,  u_k >= 0,  sum w = 1,  lower <= w <= upper,
               (optional)  mean(R) . w >= target_return.
 
-    Solved with ``scipy.optimize.linprog`` (HiGHS).  If there are more than
-    ``max_scenarios`` scenarios a random subset is used for the LP.  Returns
-    (weights, optimal CVaR on the scenarios actually used).
+    ``method="cutting_plane"`` (default) solves this exactly on *all*
+    scenarios (``_cvar_cutting_plane``).  ``method="lp"`` builds the full LP
+    with ``scipy.optimize.linprog`` (HiGHS), the version-1 route; with
+    ``max_scenarios`` it uses a random subset, which changes the answer by
+    sampling noise and is kept only for comparison.
+
+    Turnover (cutting-plane method only): with previous weights ``w_prev`` the
+    objective gains ``turnover_penalty * sum |w - w_prev|`` (a proportional
+    cost, in the same units as CVaR) and/or the constraint
+    sum |w - w_prev| <= ``max_turnover``; both keep the problem linear
+    (Krokhmal, Palmquist & Uryasev 2002, J. Risk 4, treat CVaR problems with
+    transaction costs this way).
+
+    ``min_effective_assets`` = m adds exp(-sum w log w) >= m, a floor on the
+    entropy-based effective number of holdings.  Without expected returns a
+    minimum-CVaR portfolio is decided by its constraints; this one constraint
+    replaces per-asset caps and gives an interior solution.
+
+    Returns (weights, CVaR of those weights on the scenarios used); the
+    turnover penalty is not included in the returned CVaR.
     """
     R = np.asarray(scenarios, dtype=float)
     if max_scenarios is not None and R.shape[0] > max_scenarios:
@@ -193,6 +311,19 @@ def min_cvar(
     hi = np.broadcast_to(np.asarray(upper, dtype=float), (n,))
     if lo.sum() > 1 + 1e-12 or hi.sum() < 1 - 1e-12:
         raise ValueError("bounds are incompatible with weights summing to one")
+    min_entropy = None
+    if min_effective_assets is not None:
+        if not 1.0 <= min_effective_assets <= n:
+            raise ValueError("min_effective_assets must lie between 1 and the number of assets")
+        min_entropy = float(np.log(min_effective_assets))
+    if method == "cutting_plane":
+        prev = None if w_prev is None else np.asarray(w_prev, dtype=float)
+        return _cvar_cutting_plane(R, q, lo, hi, target_return, prev, float(turnover_penalty),
+                                   max_turnover, min_entropy)
+    if method != "lp":
+        raise ValueError(f"unknown min-CVaR method: {method}")
+    if w_prev is not None or min_entropy is not None:
+        raise ValueError("turnover and diversification constraints need method='cutting_plane'")
     c = np.concatenate([np.zeros(n), [1.0], np.full(N, 1.0 / ((1.0 - q) * N))])
     a_ub = sparse.hstack([sparse.csr_matrix(-R), sparse.csr_matrix(-np.ones((N, 1))),
                           -sparse.identity(N, format="csr")], format="csr")
@@ -208,6 +339,101 @@ def min_cvar(
         raise RuntimeError(f"min-CVaR LP failed: {res.message}")
     w = np.clip(res.x[:n], lo, hi)
     return w / w.sum(), float(res.fun)
+
+
+def effective_assets(weights: np.ndarray) -> float:
+    """Entropy-based effective number of holdings, exp(-sum w log w); n for equal weights, 1 for one asset."""
+    w = np.asarray(weights, dtype=float)
+    w = w[w > 0]
+    return float(np.exp(-np.sum(w * np.log(w))))
+
+
+# --------------------------------------------------------------------------- #
+# turnover-aware update
+# --------------------------------------------------------------------------- #
+def turnover(w_new: np.ndarray, w_old: np.ndarray) -> float:
+    """Two-sided turnover sum |w_new - w_old| (a full switch between two assets is 2)."""
+    return float(np.sum(np.abs(np.asarray(w_new, dtype=float) - np.asarray(w_old, dtype=float))))
+
+
+def turnover_update(w_prev: np.ndarray, w_target: np.ndarray, band: float = 0.02,
+                    max_turnover: float | None = 0.20) -> tuple[np.ndarray, dict]:
+    """Move from last month's weights toward the new target without chasing noise.
+
+    * If the whole move is smaller than ``band`` (two-sided turnover), do not trade.
+    * Otherwise move a fraction eta = min(1, max_turnover / turnover) of the way:
+      w = w_prev + eta (w_target - w_prev).  Weights stay non-negative and sum to one
+      because both end points do.
+
+    A partial-adjustment rule, not an optimiser: it does not know costs or
+    taxes.  Returns the new weights and {"turnover_full", "turnover_used", "eta", "traded"}.
+    """
+    prev = np.asarray(w_prev, dtype=float)
+    target = np.asarray(w_target, dtype=float)
+    full = turnover(target, prev)
+    if full < band:
+        return prev.copy(), {"turnover_full": full, "turnover_used": 0.0, "eta": 0.0, "traded": False}
+    eta = 1.0 if max_turnover is None else min(1.0, max_turnover / full)
+    w = prev + eta * (target - prev)
+    return w, {"turnover_full": full, "turnover_used": eta * full, "eta": eta, "traded": True}
+
+
+# --------------------------------------------------------------------------- #
+# why tail-risk budgeting and volatility ERC differ
+# --------------------------------------------------------------------------- #
+def elliptical_twin(scenarios: np.ndarray, nu: float = 8.0, seed: int | None = 0,
+                    n_sims: int | None = None) -> np.ndarray:
+    """Scenarios with the same covariance as ``scenarios`` but an elliptical (multivariate t) shape.
+
+    For an elliptical distribution with mean zero every portfolio's ES is the
+    same multiple of its volatility (McNeil, Frey & Embrechts 2005, ch. 3 and
+    the Euler-allocation discussion in ch. 6), so ES contributions are
+    proportional to volatility contributions and tail-risk budgeting must
+    reproduce volatility ERC.  Running the same optimiser on this twin
+    separates "the distribution is not elliptical" from optimiser or sampling
+    noise.
+    """
+    R = np.asarray(scenarios, dtype=float)
+    d = R.shape[1]
+    n_sims = max(R.shape[0], 100_000) if n_sims is None else n_sims  # large, so the twin itself adds little noise
+    rng = np.random.default_rng(seed)
+    chol = np.linalg.cholesky(np.cov(R.T) + 1e-14 * np.eye(d))
+    z = rng.standard_normal((n_sims, d)) @ chol.T
+    w = rng.chisquare(nu, size=n_sims) / nu
+    return z / np.sqrt(w)[:, None] * np.sqrt((nu - 2.0) / nu)
+
+
+def tail_vs_vol(scenarios: np.ndarray, assets: list[str], q: float, budgets: np.ndarray | None = None,
+                twin_nu: float = 8.0, seed: int | None = 0) -> pd.DataFrame:
+    """Per-asset decomposition of the gap between tail-risk budgeting and volatility ERC.
+
+    Columns
+      es_over_vol       stand-alone ES_q divided by volatility (2.34 for a normal at 97.5%):
+                        how heavy the asset's own loss tail is;
+      es_share_at_erc   the asset's share of portfolio ES when weights are the
+                        volatility ERC weights (1/n each would mean ERC is also
+                        balanced in the tail);
+      tail_beta         es_share_at_erc divided by the volatility share: above 1
+                        when the asset loses more than its volatility suggests on
+                        the portfolio's worst days (own tail and co-movement together);
+      w_erc, w_trb      the two weight vectors, and their difference;
+      w_trb_twin        tail-risk budgeting on the elliptical twin (same covariance);
+                        it should match w_erc up to simulation noise.
+    """
+    R = np.asarray(scenarios, dtype=float)
+    cov = np.cov(R.T)
+    w_erc = erc_vol(cov, budgets)
+    w_trb = tail_risk_budget(R, q, budgets)
+    w_twin = tail_risk_budget(elliptical_twin(R, twin_nu, seed), q, budgets)
+    sd = np.sqrt(np.diag(cov))
+    stand = np.array([portfolio_var_es(R[:, [j]], np.ones(1), q)[1] for j in range(R.shape[1])])
+    es_share = es_contributions(R, w_erc, q)
+    es_share = es_share / es_share.sum()
+    vol_share = vol_contributions(cov, w_erc)
+    vol_share = vol_share / vol_share.sum()
+    return pd.DataFrame({"es_over_vol": stand / sd, "es_share_at_erc": es_share,
+                         "tail_beta": es_share / vol_share, "w_erc": w_erc, "w_trb": w_trb,
+                         "diff": w_trb - w_erc, "w_trb_twin": w_twin}, index=assets)
 
 
 # --------------------------------------------------------------------------- #

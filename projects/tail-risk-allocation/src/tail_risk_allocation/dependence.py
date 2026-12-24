@@ -34,16 +34,26 @@ def tail_dependence(x: np.ndarray, y: np.ndarray, q: float = 0.95) -> float:
 
 def tail_dependence_ci(
     x: np.ndarray, y: np.ndarray, q: float = 0.95, n_boot: int = 300,
-    level: float = 0.95, seed: int | None = 0,
+    level: float = 0.95, seed: int | None = 0, block: int = 1,
 ) -> tuple[float, float, float]:
-    """Estimate with a percentile bootstrap interval (pairs resampled iid)."""
+    """Estimate with a percentile bootstrap interval.
+
+    Pairs (days) are resampled iid, or in circular blocks of ``block`` days to
+    respect the clustering of extremes; the block version gives wider and more
+    honest intervals for daily returns.
+    """
     x = np.asarray(x, dtype=float)
     y = np.asarray(y, dtype=float)
     rng = np.random.default_rng(seed)
     est = tail_dependence(x, y, q)
     reps = np.empty(n_boot)
+    n = x.size
     for b in range(n_boot):
-        idx = rng.integers(0, x.size, size=x.size)
+        if block <= 1:
+            idx = rng.integers(0, n, size=n)
+        else:
+            starts = rng.integers(0, n, size=int(np.ceil(n / block)))
+            idx = ((starts[:, None] + np.arange(block)[None, :]) % n).ravel()[:n]
         reps[b] = tail_dependence(x[idx], y[idx], q)
     a = (1.0 - level) / 2.0
     lo, hi = np.nanquantile(reps, [a, 1.0 - a])
@@ -79,3 +89,43 @@ def mean_offdiag(m: pd.DataFrame) -> float:
     a = m.to_numpy()
     mask = ~np.eye(a.shape[0], dtype=bool)
     return float(np.nanmean(a[mask]))
+
+
+def tail_asymmetry(x: np.ndarray, y: np.ndarray, q: float = 0.95) -> tuple[float, float]:
+    """(joint-loss, joint-gain) tail dependence of two *loss* series at level ``q``.
+
+    For an elliptical distribution, and for the t copula, the two are equal.
+    A joint-loss figure clearly above the joint-gain figure is direct evidence
+    that the dependence is not elliptical.
+    """
+    x = np.asarray(x, dtype=float)
+    y = np.asarray(y, dtype=float)
+    return tail_dependence(x, y, q), tail_dependence(-x, -y, q)
+
+
+def sync_correlation(early: np.ndarray, late: np.ndarray) -> tuple[float, float]:
+    """Correlation of two markets with non-synchronous closes: (same-day, lead-lag adjusted).
+
+    ``early[t]`` and ``late[t]`` are returns dated t of the market that closes
+    first and the one that closes later.  If the common shock arriving between
+    the two closes is independent of the one arriving before the early close,
+    then Cov(early_t, late_t) captures only the part before the early close of
+    date t and Cov(early_t, late_{t-1}) captures the rest, so
+
+        rho_sync = [Cov(early_t, late_t) + Cov(early_t, late_{t-1})] / (sd_early sd_late)
+
+    (the lead-lag sum used for betas by Scholes & Williams 1977, J. Financial
+    Economics 5, and for covariances of asynchronous markets by Burns, Engle &
+    Mezrich 1998).  It assumes no genuine lead-lag predictability; with
+    autocorrelated returns it is biased.  There is no equally simple fix for
+    tail dependence.
+    """
+    x = np.asarray(early, dtype=float)
+    y = np.asarray(late, dtype=float)
+    ok = np.isfinite(x) & np.isfinite(y)
+    x, y = x[ok], y[ok]
+    xc, yc = x - x.mean(), y - y.mean()
+    sd = np.sqrt(np.mean(xc * xc) * np.mean(yc * yc))
+    same = float(np.mean(xc * yc) / sd)
+    lead = float(np.mean(xc[1:] * yc[:-1]) / sd)
+    return same, same + lead

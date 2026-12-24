@@ -139,6 +139,42 @@ def to_returns(prices: pd.DataFrame, max_gap_fill: int = 3) -> pd.DataFrame:
     return np.log(px).diff().dropna(how="any")
 
 
+def align_closes(returns: pd.DataFrame, late: list[str], method: str = "lag") -> pd.DataFrame:
+    """Line up daily returns of markets that close at different times.
+
+    Seoul closes at 15:30 KST; New York closes about 14 hours later, on the
+    same calendar date.  So the Korean return dated t covers Seoul close t-1 to
+    Seoul close t, and the US return dated t covers a window that starts and
+    ends later; the US return dated t-1 lies entirely inside the Korean day t
+    as far as its end point is concerned, and news that moves New York on date
+    t reaches Seoul on date t+1.  Same-date pairs therefore share only part of
+    their information and their correlation and tail dependence are biased
+    toward zero (Burns, Engle & Mezrich 1998, J. Derivatives 5, on
+    asynchronous closes).
+
+    ``method="lag"``: columns in ``late`` (the later-closing market) are moved
+    forward one row, so row t pairs the early market's return of date t with
+    the late market's return of date t-1 - the last close a Korean investor has
+    seen at Seoul's close.  The row is then a consistent mark-to-market at the
+    early close.  It recovers the part of the co-movement that happens before
+    Seoul closes and still misses the rest; ``dependence.sync_correlation``
+    adds both parts for a linear correlation, and two-day returns
+    (``simulate_scenarios(dependence_days=2)``) are the rank-based stopgap.
+
+    ``method="none"`` returns the input.  The first row is dropped under "lag".
+    """
+    if method == "none" or not late:
+        return returns
+    if method != "lag":
+        raise ValueError(f"unknown alignment method: {method}")
+    missing = [c for c in late if c not in returns.columns]
+    if missing:
+        raise KeyError(f"not in the return panel: {missing}")
+    out = returns.copy()
+    out[late] = out[late].shift(1)
+    return out.iloc[1:]
+
+
 # --------------------------------------------------------------------------- #
 # economic policy uncertainty
 # --------------------------------------------------------------------------- #
@@ -248,7 +284,13 @@ SYNTHETIC_ASSETS: dict[str, dict] = {
     "US_BOND": {"class": "bond", "vol": 0.07, "drift": 0.03},
     "GOLD": {"class": "alt", "vol": 0.15, "drift": 0.04},
     "KR_STOCK": {"class": "equity", "vol": 0.32, "drift": 0.08},  # one concentrated stock
+    # credit-like asset: quiet most of the time, falls with equities when the common shock is large
+    "CREDIT": {"class": "credit", "vol": 0.045, "drift": 0.045},
 }
+_CORE = 6  # assets driven by the correlation matrices below; CREDIT is built on top of them
+# CREDIT: correlation with the equity factor and skewness loading by state (calm, elevated, stress)
+_CREDIT_RHO = (0.25, 0.45, 0.70)
+_CREDIT_SKEW = (-0.30, -0.90, -1.50)
 
 # correlations in the calm and stress states (order as above); the middle state is the average
 _CORR_CALM = np.array([
@@ -287,33 +329,19 @@ def _nearest_corr(c: np.ndarray) -> np.ndarray:
     return c / np.outer(d, d)
 
 
-def make_synthetic(
-    n_days: int = 5040,
-    end: str = "2025-12-31",
-    seed: int = 7,
-    dof: tuple[float, float, float] = (12.0, 6.0, 3.5),
-    vol_mult: tuple[float, float, float] = (0.85, 1.0, 1.35),
-    garch: tuple[float, float] = (0.05, 0.90),
-) -> SyntheticMarket:
-    """Seeded synthetic market in which the tails depend on an uncertainty state.
+# Skewness loadings gamma of the "skewed" world by state (calm, elevated, stress), asset order as
+# SYNTHETIC_ASSETS.  Negative = the asset falls when the common mixing variable W is large.
+_SKEW = np.array([
+    # KR_EQ  US_EQ  KR_BOND US_BOND GOLD   KR_STOCK
+    [-0.20, -0.20, 0.00, 0.08, 0.00, -0.20],
+    [-0.45, -0.40, 0.00, 0.20, -0.05, -0.45],
+    [-0.70, -0.65, 0.05, 0.35, -0.10, -0.70],
+])
+_DOF = {"elliptical": (12.0, 6.0, 3.5), "skewed": (14.0, 9.0, 6.0)}
+SYNTHETIC_WORLDS = tuple(_DOF)
 
-    * A latent 3-state Markov chain (calm / elevated / stress) drives everything.
-    * The uncertainty index is log-normal noise around a state-dependent level,
-      so it identifies the state only imperfectly, as a real EPU index would.
-    * Asset returns are multivariate Student-t with state-dependent degrees of
-      freedom ``dof`` (tail index 1/dof) and correlation matrix.  Lower dof and
-      higher correlation in stress mean heavier marginal tails *and* stronger
-      tail dependence (for a t copula lambda = 2 t_{nu+1}(-sqrt((nu+1)(1-rho)/(1+rho))),
-      McNeil, Frey & Embrechts 2005, Section 5.3).
-    * Volatility has a state multiplier ``vol_mult`` and a GARCH(1,1)-type
-      clustering component with parameters ``garch`` = (alpha, beta).
 
-    The numbers are made up to resemble daily data; they are not calibrated to
-    any market.
-    """
-    rng = np.random.default_rng(seed)
-    names = list(SYNTHETIC_ASSETS)
-    d = len(names)
+def _state_path(n_days: int, rng: np.random.Generator) -> np.ndarray:
     trans = np.array([[0.985, 0.015, 0.0], [0.02, 0.96, 0.02], [0.0, 0.04, 0.96]])
     state = np.empty(n_days, dtype=int)
     state[0] = 0
@@ -321,6 +349,97 @@ def make_synthetic(
     cum = np.cumsum(trans, axis=1)
     for t in range(1, n_days):
         state[t] = int(np.searchsorted(cum[state[t - 1]], u[t]))
+    return state
+
+
+def skewed_t_innovations(
+    normals: np.ndarray, w: np.ndarray, chol: np.ndarray, gamma: np.ndarray, nu: float
+) -> np.ndarray:
+    """Unit-variance multivariate skewed-t innovations (normal mean-variance mixture).
+
+        X = gamma (W - E[W]) + sqrt(W) L Z,   W ~ InverseGamma(nu/2, nu/2),  Z ~ N(0, I),
+
+    the generalised hyperbolic skewed t of Demarta & McNeil (2005, Int. Statist.
+    Rev. 73) and Aas & Haff (2006, J. Financial Econometrics 4).  gamma = 0
+    gives the multivariate t.  Each margin is divided by its standard deviation
+    sqrt(gamma_i^2 Var(W) + E[W]) with E[W] = nu / (nu - 2) and
+    Var(W) = 2 nu^2 / ((nu - 2)^2 (nu - 4)), which needs nu > 4.  A margin with
+    gamma_i < 0 has a power-law left tail driven by gamma_i W (tail index nu/2,
+    heavier than the t tail) and a thinner right tail; margins that share the
+    sign of gamma move together when W is large, so their dependence is
+    stronger in that tail than in the opposite one.
+    """
+    if not nu > 4:
+        raise ValueError("the skewed world needs nu > 4 for a finite variance")
+    ew = nu / (nu - 2.0)
+    vw = 2.0 * nu * nu / ((nu - 2.0) ** 2 * (nu - 4.0))
+    x = gamma[None, :] * (w - ew)[:, None] + np.sqrt(w)[:, None] * (normals @ chol.T)
+    return x / np.sqrt(gamma * gamma * vw + ew)[None, :]
+
+
+def make_synthetic(
+    n_days: int = 5040,
+    end: str = "2025-12-31",
+    seed: int = 7,
+    dof: tuple[float, float, float] | None = None,
+    vol_mult: tuple[float, float, float] = (0.85, 1.0, 1.35),
+    garch: tuple[float, float] = (0.05, 0.90),
+    world: str = "skewed",
+    skew: np.ndarray | None = None,
+    epu_noise: float = 0.35,
+    state_effect: float = 1.0,
+) -> SyntheticMarket:
+    """Seeded synthetic market in which the tails depend on an uncertainty state.
+
+    Common to both worlds:
+
+    * A latent 3-state Markov chain (calm / elevated / stress) drives everything.
+    * The uncertainty index is log-normal noise around a state-dependent level
+      (daily noise ``epu_noise`` in logs), so it identifies the state only
+      imperfectly, as a real EPU index would.
+    * Volatility has a state multiplier ``vol_mult`` and a GARCH(1,1)-type
+      clustering component with parameters ``garch`` = (alpha, beta).
+    * Correlations move from ``_CORR_CALM`` to ``_CORR_STRESS``.
+    * ``CREDIT`` is a low-volatility asset whose Gaussian part is the equity
+      factor (the average of the two equity indices) with weight
+      ``_CREDIT_RHO`` plus its own noise, and which shares the mixing variable
+      of the other assets.  Its own noise comes from a separate random stream,
+      so adding it did not change the other six series.
+
+    ``world="skewed"`` (default) - deliberately not elliptical.  Innovations
+    are multivariate skewed t (``skewed_t_innovations``) with state-dependent
+    degrees of freedom ``dof`` (default 14 / 9 / 6) and skewness loadings
+    ``_SKEW``: equities and the single stock load negatively and more so in
+    stress, the US bond loads positively (it gains when equities crash), the
+    Korean bond and gold are close to symmetric, and CREDIT loads the most
+    negatively relative to its volatility (``_CREDIT_SKEW``).  Consequences,
+    all by construction: equity and credit loss tails are heavier than their
+    gain tails; they fall together more than they rise together, increasingly
+    so in stress; expected shortfall is not a fixed multiple of volatility
+    across assets, so tail-risk budgeting and volatility ERC give different
+    weights - most visibly for CREDIT, which looks safe by volatility.
+
+    ``world="elliptical"`` - the version-1 generator, kept bit-for-bit:
+    multivariate Student-t with degrees of freedom 12 / 6 / 3.5.  Within a
+    state the distribution is elliptical, ES is proportional to volatility,
+    and the two budgeting rules should agree (the sanity check in the report).
+
+    ``state_effect`` scales every difference between the states and the middle
+    state: volatility multipliers, correlations, 1/dof and skewness loadings.
+    1 is the world as described, 0 makes the three states identical (the index
+    then carries no information about returns - a true null for the regime
+    methods), 2 doubles the planted differences.  Used by the power study.
+
+    The numbers are made up to resemble daily data; they are not calibrated to
+    any market.
+    """
+    if world not in _DOF:
+        raise ValueError(f"unknown synthetic world: {world}; choose from {SYNTHETIC_WORLDS}")
+    dof = _DOF[world] if dof is None else tuple(dof)
+    rng = np.random.default_rng(seed)
+    names = list(SYNTHETIC_ASSETS)
+    d = len(names)
+    state = _state_path(n_days, rng)
 
     # uncertainty index: state level + persistent AR(1) + daily noise, in logs
     level = np.log(np.array([85.0, 125.0, 210.0]))[state]
@@ -329,23 +448,50 @@ def make_synthetic(
     eps = rng.normal(scale=0.05, size=n_days)
     for t in range(1, n_days):
         ar[t] = 0.95 * ar[t - 1] + eps[t]
-    epu = np.exp(level + ar + rng.normal(scale=0.35, size=n_days))
+    epu = np.exp(level + ar + rng.normal(scale=epu_noise, size=n_days))
 
-    corr = [_nearest_corr(_CORR_CALM), _nearest_corr((_CORR_CALM + _CORR_STRESS) / 2.0),
-            _nearest_corr(_CORR_STRESS)]
+    mid = (_CORR_CALM + _CORR_STRESS) / 2.0
+    gam = _SKEW if skew is None else np.asarray(skew, dtype=float)
+    c_rho = np.asarray(_CREDIT_RHO, dtype=float)
+    c_gam = np.asarray(_CREDIT_SKEW, dtype=float)
+    corr_raw = [_CORR_CALM, mid, _CORR_STRESS]
+    if state_effect != 1.0:  # shrink or stretch every state difference around the middle state
+        e = float(state_effect)
+        vol_mult = tuple(1.0 + e * (v - vol_mult[1]) / vol_mult[1] for v in vol_mult)
+        inv = [1.0 / dof[1] + e * (1.0 / v - 1.0 / dof[1]) for v in dof]
+        cap = 1.0 / 4.2 if world == "skewed" else 1.0 / 2.2  # keep the variance finite
+        dof = tuple(1.0 / min(max(v, 1e-3), cap) for v in inv)
+        gam = gam[1][None, :] + e * (gam - gam[1][None, :])
+        c_gam = c_gam[1] + e * (c_gam - c_gam[1])
+        c_rho = np.clip(c_rho[1] + e * (c_rho - c_rho[1]), -0.95, 0.95)
+        corr_raw = [np.clip(mid + e * (c - mid), -0.97, 0.97) for c in corr_raw]
+        for c in corr_raw:
+            np.fill_diagonal(c, 1.0)
+    corr = [_nearest_corr(c) for c in corr_raw]
     chol = [np.linalg.cholesky(c) for c in corr]
     base_vol = np.array([SYNTHETIC_ASSETS[n]["vol"] for n in names]) / np.sqrt(252.0)
     drift = np.array([SYNTHETIC_ASSETS[n]["drift"] for n in names]) / 252.0
 
-    # standardised multivariate t innovations (unit variance) per state
-    normals = rng.standard_normal((n_days, d))
-    chi = np.empty(n_days)
+    # standardised (unit variance) innovations per state
+    normals = rng.standard_normal((n_days, _CORE))
+    own = np.random.default_rng([seed, 2]).standard_normal(n_days)  # CREDIT's own noise, separate stream
     e = np.empty((n_days, d))
     for s in range(3):
         m = state == s
         nu = dof[s]
-        chi[m] = rng.chisquare(nu, size=int(m.sum()))
-        e[m] = (normals[m] @ chol[s].T) * np.sqrt(nu / chi[m])[:, None] * np.sqrt((nu - 2.0) / nu)
+        chi = rng.chisquare(nu, size=int(m.sum()))
+        w = nu / chi
+        z = normals[m] @ chol[s].T
+        z_eq = (z[:, 0] + z[:, 1]) / np.sqrt(2.0 + 2.0 * corr[s][0, 1])  # unit-variance equity factor
+        g_c = c_rho[s] * z_eq + np.sqrt(1.0 - c_rho[s] ** 2) * own[m]
+        if world == "elliptical":
+            scale = np.sqrt(w) * np.sqrt((nu - 2.0) / nu)
+            e[m, :_CORE] = z * scale[:, None]
+            e[m, _CORE] = g_c * scale
+        else:
+            e[m, :_CORE] = skewed_t_innovations(normals[m], w, chol[s], gam[s], nu)
+            ew, vw = nu / (nu - 2.0), 2.0 * nu * nu / ((nu - 2.0) ** 2 * (nu - 4.0))
+            e[m, _CORE] = (c_gam[s] * (w - ew) + np.sqrt(w) * g_c) / np.sqrt(c_gam[s] ** 2 * vw + ew)
 
     a, b = garch
     g2 = np.ones(d)
@@ -365,5 +511,6 @@ def make_synthetic(
         epu=pd.Series(epu, index=idx, name="EPU_synthetic"),
         state=pd.Series(state, index=idx, name="state"),
         classes={n: SYNTHETIC_ASSETS[n]["class"] for n in names},
-        params={"dof": dof, "vol_mult": vol_mult, "garch": garch, "seed": seed},
+        params={"dof": dof, "vol_mult": vol_mult, "garch": garch, "seed": seed, "world": world,
+                "epu_noise": epu_noise, "state_effect": state_effect},
     )

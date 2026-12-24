@@ -1,0 +1,11 @@
+process,test,rejection rate at 5%
+iid,LR chi-square,0.06333333333333334
+iid,LR parametric bootstrap,0.06
+iid,LR circular shift,0.043333333333333335
+iid,rate chi-square,0.03666666666666667
+iid,rate circular shift,0.03666666666666667
+garch,LR chi-square,0.26666666666666666
+garch,LR parametric bootstrap,0.23666666666666666
+garch,LR circular shift,0.05
+garch,rate chi-square,0.30666666666666664
+garch,rate circular shift,0.05333333333333334

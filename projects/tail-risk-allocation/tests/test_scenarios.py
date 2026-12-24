@@ -3,7 +3,7 @@ import pytest
 
 from tail_risk_allocation.scenarios import filter_panel, fit_margin, simulate_scenarios
 
-ASSETS = ["KR_EQ", "US_EQ", "KR_BOND", "US_BOND", "GOLD"]
+ASSETS = ["KR_EQ", "US_EQ", "KR_BOND", "US_BOND", "CREDIT", "GOLD"]
 
 
 @pytest.fixture(scope="module")
@@ -48,7 +48,7 @@ def test_scenarios_keep_dependence_and_scale(panel, regimes):
 
 
 def test_stress_scenarios_are_riskier_than_calm(panel, regimes):
-    w = np.full(len(ASSETS), 0.2)
+    w = np.full(len(ASSETS), 1.0 / len(ASSETS))
     calm = simulate_scenarios(panel, regimes.labels, "calm", n_sims=8000, seed=1)
     stress = simulate_scenarios(panel, regimes.labels, "stress", n_sims=8000, seed=1)
     q = lambda sc: np.quantile(-(sc.returns @ w), 0.99)  # noqa: E731
@@ -62,3 +62,38 @@ def test_current_vol_mode_and_fallback(panel, regimes):
     assert tiny.pooled_fallback and tiny.n_pool == len(panel.resid)
     with pytest.raises(ValueError):
         simulate_scenarios(panel, regimes.labels, "calm", n_sims=10, vol_mode="x")
+
+
+def test_t_copula_engine(panel, regimes):
+    a = simulate_scenarios(panel, regimes.labels, "stress", n_sims=6000, seed=5, engine="t_copula")
+    b = simulate_scenarios(panel, regimes.labels, "stress", n_sims=6000, seed=5, engine="t_copula")
+    assert a.engine == "t_copula" and a.copula is not None and np.array_equal(a.returns, b.returns)
+    assert a.returns.shape == (6000, len(ASSETS)) and np.all(a.returns > -1.0)
+    mask = (regimes.labels.reindex(panel.resid.index) == "stress").to_numpy()
+    hist = panel.resid.to_numpy()[mask]
+    assert np.max(np.abs(np.corrcoef(hist.T) - np.corrcoef(a.returns.T))) < 0.15
+    # same margins as the historical engine: stand-alone quantiles agree, joint behaviour may not
+    fhs = simulate_scenarios(panel, regimes.labels, "stress", n_sims=6000, seed=5)
+    for j in range(len(ASSETS)):
+        assert np.quantile(a.returns[:, j], 0.02) == pytest.approx(np.quantile(fhs.returns[:, j], 0.02), rel=0.2)
+    assert fhs.engine == "fhs" and fhs.copula is None
+    # degrees of freedom are regime-specific: heavier joint tails in stress than in calm
+    calm = simulate_scenarios(panel, regimes.labels, "calm", n_sims=500, seed=5, engine="t_copula")
+    assert a.copula.nu < calm.copula.nu
+    # a copula fitted elsewhere can be passed in, and two-day dependence estimation runs
+    reuse = simulate_scenarios(panel, regimes.labels, "stress", n_sims=500, seed=1, engine="t_copula", copula=a.copula)
+    assert reuse.copula is a.copula
+    two = simulate_scenarios(panel, regimes.labels, "stress", n_sims=500, seed=1, engine="t_copula", dependence_days=2)
+    assert two.copula.nu > 2.0
+    with pytest.raises(ValueError):
+        simulate_scenarios(panel, regimes.labels, "calm", n_sims=10, engine="vine")
+
+
+def test_pool_rows_resample_the_regime_days(panel, regimes):
+    mask = (regimes.labels.reindex(panel.resid.index) == "calm").to_numpy()
+    n_pool = int(mask.sum())
+    rows = np.zeros(n_pool, dtype=int)  # degenerate resample: one day repeated
+    sc = simulate_scenarios(panel, regimes.labels, "calm", n_sims=300, seed=2, pool_rows=rows)
+    assert sc.n_pool == n_pool
+    spread = sc.returns.std(axis=0) / simulate_scenarios(panel, regimes.labels, "calm", n_sims=300, seed=2).returns.std(axis=0)
+    assert np.all(spread < 0.5)  # a single day cannot reproduce the regime's dispersion

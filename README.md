@@ -11,6 +11,7 @@
 | 3 | [vol-target](projects/vol-target) | 변동성 예측(GARCH, HAR) → 변동성 타게팅, 리스크 버짓 비중 |
 | 4 | [rates-barbell](projects/rates-barbell) | 채권 ETF 듀레이션·금리 시나리오 손익, 주식·채권 바벨 비중 |
 | 5 | [tail-risk-allocation](projects/tail-risk-allocation) | 불확실성 국면별 꼬리위험(GPD) 추정 → 꼬리위험 예산 배분 |
+| 묶음 | [portfolio-hub](projects/portfolio-hub) | 보유 내역을 한 번 가져와 5개 형식으로 내보내고, 5개 결과를 휴대폰용 월간 브리프 한 장으로 합침 |
 
 공통 규칙은 [CONVENTIONS.md](CONVENTIONS.md), 이전 MCP 서버 코드는 [legacy/](legacy)에 있다.
 
@@ -22,6 +23,15 @@ pip install -e ".[dev]"
 pytest
 python -m <pkg> report --demo
 ```
+
+## 한 번에 돌리기
+
+```bash
+cd projects/portfolio-hub
+PYTHONPATH=src python -m portfolio_hub run-all --demo   # 5개 리포트 + out/brief_<기준일>.md, .html
+```
+
+증권사 API는 이 저장소에서 부르지 않는다. 보유 내역은 파일(nhops 스냅샷, CSV, YAML)로 받는다. 주문 기능은 없다.
 
 ## 주의
 

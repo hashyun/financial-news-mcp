@@ -129,3 +129,94 @@ def test_baselines_and_table(scen):
     tab = al.weights_table(scen, {"equal": al.equal_weight(4)}, ["a", "b", "c", "d"], 0.975)
     assert tab.loc["equal", ["a", "b", "c", "d"]].sum() == pytest.approx(1.0)
     assert tab.loc["equal", "ES"] > tab.loc["equal", "VaR"] > 0
+
+
+@pytest.fixture(scope="module")
+def big():
+    rng = np.random.default_rng(18)
+    n, d = 12000, 5
+    corr = np.array([[1, 0.7, -0.2, 0.1, 0.0], [0.7, 1, -0.1, 0.1, 0.1], [-0.2, -0.1, 1, 0.2, 0.3],
+                     [0.1, 0.1, 0.2, 1.0, 0.0], [0.0, 0.1, 0.3, 0.0, 1.0]])
+    z = rng.standard_normal((n, d)) @ np.linalg.cholesky(corr).T
+    z *= np.sqrt(4 / rng.chisquare(4, size=n))[:, None]
+    return z * np.array([0.012, 0.010, 0.003, 0.008, 0.004])
+
+
+def test_cutting_plane_uses_every_scenario_and_matches_the_full_lp(big):
+    q = 0.975
+    w_cut, es_cut = al.min_cvar(big, q, 0.0, 0.4)  # default method
+    w_lp, es_lp = al.min_cvar(big, q, 0.0, 0.4, method="lp")
+    assert es_cut == pytest.approx(es_lp, rel=1e-5) and np.allclose(w_cut, w_lp, atol=3e-3)
+    assert es_cut == pytest.approx(al.portfolio_var_es(big, w_cut, q)[1])
+    # the version-1 shortcut (random subsample) is not optimal on the full set
+    w_sub, _ = al.min_cvar(big, q, 0.0, 0.4, max_scenarios=3000, seed=1)
+    assert al.portfolio_var_es(big, w_sub, q)[1] >= es_cut - 1e-12
+    with pytest.raises(ValueError):
+        al.min_cvar(big, q, method="simplex")
+    with pytest.raises(ValueError):
+        al.min_cvar(big, q, method="lp", min_effective_assets=3.0)
+
+
+def test_diversified_min_cvar_is_interior_feasible_and_optimal(big):
+    q = 0.975
+    w_free, es_free = al.min_cvar(big, q)
+    w, es = al.min_cvar(big, q, min_effective_assets=4.0)
+    assert al.effective_assets(w) >= 4.0 - 1e-4 and al.effective_assets(w_free) < 4.0
+    assert w.sum() == pytest.approx(1.0) and (w > 0.01).all()  # interior: no weight pinned at a bound
+    assert es >= es_free - 1e-12
+    rng = np.random.default_rng(0)
+    for _ in range(1500):
+        x = rng.dirichlet(np.full(5, 3.0))
+        if al.effective_assets(x) >= 4.0:
+            assert es <= al.portfolio_var_es(big, x, q)[1] + 1e-9
+    assert al.effective_assets(np.full(5, 0.2)) == pytest.approx(5.0)
+    assert al.effective_assets(np.array([1.0, 0, 0, 0, 0])) == pytest.approx(1.0)
+    w_eq, _ = al.min_cvar(big, q, min_effective_assets=5.0)
+    assert np.allclose(w_eq, 0.2, atol=2e-3)  # the tightest constraint leaves only equal weights
+    with pytest.raises(ValueError):
+        al.min_cvar(big, q, min_effective_assets=6.0)
+
+
+def test_turnover_constraint_penalty_and_update_rule(big):
+    q = 0.975
+    prev = np.full(5, 0.2)
+    w_free, es_free = al.min_cvar(big, q)
+    full = al.turnover(w_free, prev)
+    w_cap, es_cap = al.min_cvar(big, q, w_prev=prev, max_turnover=0.3)
+    assert al.turnover(w_cap, prev) <= 0.3 + 1e-6 and es_free <= es_cap <= al.portfolio_var_es(big, prev, q)[1]
+    w_pen, es_pen = al.min_cvar(big, q, w_prev=prev, turnover_penalty=0.002)
+    assert al.turnover(w_pen, prev) < full and es_pen >= es_free - 1e-12
+    w_huge, _ = al.min_cvar(big, q, w_prev=prev, turnover_penalty=10.0)
+    assert np.allclose(w_huge, prev, atol=1e-6)  # trading never pays
+    # partial-adjustment rule
+    new, info = al.turnover_update(prev, w_free, band=0.02, max_turnover=0.20)
+    assert info["traded"] and info["turnover_used"] == pytest.approx(0.20) and al.turnover(new, prev) == pytest.approx(0.20)
+    assert new.sum() == pytest.approx(1.0) and np.all(new >= 0)
+    assert np.allclose((new - prev) / (w_free - prev), info["eta"])  # moves along the straight line
+    stay, info0 = al.turnover_update(prev, prev + np.array([0.004, -0.004, 0, 0, 0]), band=0.02)
+    assert not info0["traded"] and np.array_equal(stay, prev)
+    allway, info1 = al.turnover_update(prev, w_free, band=0.0, max_turnover=None)
+    assert np.allclose(allway, w_free) and info1["eta"] == 1.0
+
+
+def test_tail_budget_equals_vol_erc_for_elliptical_scenarios_only(big):
+    q = 0.975
+    names = list("abcde")
+    ell = al.tail_vs_vol(big, names, q)  # multivariate t: elliptical
+    assert np.abs(ell["diff"]).max() < 0.012
+    assert np.allclose(ell["tail_beta"], 1.0, atol=0.12) and np.allclose(ell["es_share_at_erc"], 0.2, atol=0.03)
+    assert ell["w_trb"].sum() == pytest.approx(1.0) and ell["w_erc"].sum() == pytest.approx(1.0)
+    # give one low-volatility asset a crash component shared with the first asset
+    rng = np.random.default_rng(3)
+    skew = big.copy()
+    crash = rng.uniform(size=len(skew)) < 0.02
+    hit = rng.exponential(1.0, size=len(skew)) * crash
+    skew[:, 4] -= 0.012 * hit
+    skew[:, 0] -= 0.020 * hit
+    tab = al.tail_vs_vol(skew, names, q)
+    assert tab.loc["e", "diff"] < -0.03 and tab.loc["e", "tail_beta"] > 1.2      # ERC over-holds it
+    assert tab.loc["e", "es_over_vol"] > ell.loc["e", "es_over_vol"] + 0.3
+    assert abs(tab.loc["e", "w_trb_twin"] - tab.loc["e", "w_erc"]) < 0.012        # the elliptical twin agrees with ERC
+    twin = al.elliptical_twin(skew, n_sims=50000)
+    assert twin.shape == (50000, 5) and np.allclose(twin.std(axis=0), skew.std(axis=0), rtol=0.05)
+    assert np.allclose(np.corrcoef(twin.T), np.corrcoef(skew.T), atol=0.03)

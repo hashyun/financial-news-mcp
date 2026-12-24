@@ -1,0 +1,4 @@
+single test,"rejects at 5%, lowest candidate","rejects at 5%, average over candidates","rejects at 10%, average over candidates"
+Anderson-Darling (bootstrap p),0.046,0.052571428571428575,0.09985714285714285
+Cramer-von Mises (bootstrap p),0.046,0.05085714285714286,0.10071428571428571
+Northrop-Coleman score test,0.058,0.05042857142857143,0.10371428571428572

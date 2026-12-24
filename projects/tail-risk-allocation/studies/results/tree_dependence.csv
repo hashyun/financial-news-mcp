@@ -1,0 +1,5 @@
+variant,"B: false split (clustered, persistent covariate)"
+"v1: bic, likelihood search",0.575
+"v1: lrt, likelihood search",0.7325
+"permutation, shuffled rows",0.72
+"permutation, rotated rows (shift)",0.0775

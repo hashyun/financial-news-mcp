@@ -1,0 +1,4 @@
+scenarios used,max weight deviation (pp),ES above optimum
+all 20000 (cutting plane),0.0,0.0
+"random 8000, mean over 20 subsamples",1.1731215030818036,0.0013777539084518064
+"random 8000, worst of 20 subsamples",5.383315588124477,0.006886942375004423

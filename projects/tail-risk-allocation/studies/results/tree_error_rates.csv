@@ -1,0 +1,6 @@
+variant,A: false split (homogeneous),C: finds strong split,C: within 0.1 of true cut,C: finds scale-only split,D: false second split,ms per tree (A)
+"v1: bic, likelihood search",0.01,1.0,0.9975,0.3475,0.01,92.79277682304382
+"v1: lrt, likelihood search",0.0325,1.0,0.9975,0.5475,0.0525,90.20176529884338
+"bic, score search",0.0175,1.0,0.9825,0.405,0.015,3.2140392065048218
+permutation + FWER (default),0.0625,1.0,0.9825,0.5775,0.055,13.919389247894287
+"permutation + FWER, honest",0.015,0.965,0.89,0.1325,0.02,8.069348335266113

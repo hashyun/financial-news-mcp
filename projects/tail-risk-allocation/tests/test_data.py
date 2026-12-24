@@ -5,7 +5,8 @@ import pandas as pd
 import pytest
 from scipy import stats
 
-from tail_risk_allocation.data import load_epu, load_epu_csv, load_prices, make_synthetic, to_returns
+from tail_risk_allocation.data import (SYNTHETIC_ASSETS, load_epu, load_epu_csv, load_prices, make_synthetic,
+                                       skewed_t_innovations, to_returns)
 
 
 def test_synthetic_is_seeded():
@@ -28,6 +29,69 @@ def test_synthetic_tails_depend_on_state(market):
     assert by_state.is_monotonic_increasing
     eq = market.returns[["KR_EQ", "US_EQ"]]
     assert eq[market.state == 2].corr().iloc[0, 1] > eq[market.state == 0].corr().iloc[0, 1]
+
+
+def test_elliptical_world_is_the_version1_generator():
+    # pinned so that results quoted for version 1 stay reproducible: the first six columns of the
+    # default elliptical world must not change when the generator is extended
+    m = make_synthetic(world="elliptical")
+    assert list(m.returns.columns) == list(SYNTHETIC_ASSETS) and m.params["world"] == "elliptical"
+    assert m.returns.iloc[:, :6].to_numpy().sum() == pytest.approx(5.398739675141986, abs=1e-9)
+    assert float(np.quantile(-m.returns["KR_EQ"].to_numpy()[10:], 0.85)) == pytest.approx(0.009213271752, abs=1e-9)
+    # adding the credit asset left the other series of the skewed world untouched as well
+    a, b = make_synthetic(n_days=500, seed=4), make_synthetic(n_days=500, seed=4, skew=None, state_effect=1.0)
+    assert a.returns.equals(b.returns)
+    with pytest.raises(ValueError):
+        make_synthetic(n_days=100, world="lognormal")
+
+
+def test_skewed_world_is_not_elliptical_in_the_documented_way():
+    big = make_synthetic(n_days=40000, seed=5)
+    ell = make_synthetic(n_days=40000, seed=5, world="elliptical")
+    stress, stress_e = big.returns[(big.state == 2).to_numpy()], ell.returns[(ell.state == 2).to_numpy()]
+    calm = big.returns[(big.state == 0).to_numpy()]
+    # equities and credit: heavier left tails, more so in stress; US bond skews the other way
+    for name in ("KR_EQ", "US_EQ", "CREDIT"):
+        assert stress[name].skew() < -0.8 and stress[name].skew() < calm[name].skew() - 0.5
+        lo, hi = np.quantile(stress[name], [0.005, 0.995])
+        assert -lo > 1.25 * hi
+    assert stress["US_BOND"].skew() > 0.2
+    assert abs(stats.skew(stress_e["KR_BOND"][np.abs(stress_e["KR_BOND"]) < 0.02])) < 0.3
+    # credit looks safe by volatility but not by tail: ES / volatility well above the bond's
+    def es_over_vol(x):
+        loss = -x.to_numpy()
+        v = np.quantile(loss, 0.975)
+        return loss[loss >= v].mean() / loss.std()
+    assert stress["CREDIT"].std() < 0.5 * stress["KR_EQ"].std()
+    assert es_over_vol(stress["CREDIT"]) > es_over_vol(stress["KR_BOND"]) + 0.5
+    assert abs(es_over_vol(stress_e["CREDIT"]) - es_over_vol(stress_e["KR_BOND"])) < 0.5
+    # volatility by state is set by the same multipliers in both worlds
+    assert stress["KR_EQ"].std() / calm["KR_EQ"].std() == pytest.approx(1.35 / 0.85, rel=0.2)
+
+
+def test_skewed_t_innovations_have_unit_variance_and_reduce_to_t(rng):
+    n, nu = 400000, 9.0
+    normals = rng.standard_normal((n, 2))
+    w = nu / rng.chisquare(nu, size=n)
+    chol = np.linalg.cholesky(np.array([[1.0, 0.5], [0.5, 1.0]]))
+    x = skewed_t_innovations(normals, w, chol, np.array([-0.6, 0.0]), nu)
+    assert x.std(axis=0) == pytest.approx([1.0, 1.0], abs=0.03) and abs(x.mean(axis=0)).max() < 0.01
+    assert stats.skew(x[:, 0]) < -0.5 and abs(stats.skew(x[:, 1])) < 0.1
+    # gamma = 0 is the standardised multivariate t
+    t = skewed_t_innovations(normals, w, chol, np.zeros(2), nu)
+    assert np.allclose(t, (normals @ chol.T) * np.sqrt(w)[:, None] * np.sqrt((nu - 2) / nu))
+    with pytest.raises(ValueError):
+        skewed_t_innovations(normals, w, chol, np.zeros(2), 3.5)
+
+
+def test_state_effect_scales_the_planted_differences():
+    null = make_synthetic(n_days=30000, seed=6, state_effect=0.0)
+    sd = null.returns["KR_EQ"].groupby(null.state).std()
+    assert sd.max() / sd.min() < 1.1                       # no state effect left
+    base = make_synthetic(n_days=30000, seed=6)
+    sd1 = base.returns["KR_EQ"].groupby(base.state).std()
+    assert sd1[2] / sd1[0] > 1.4
+    assert null.params["state_effect"] == 0.0 and make_synthetic(n_days=200, epu_noise=0.0).epu.gt(0).all()
 
 
 def test_load_prices_synthetic_and_csv_round_trip(tmp_path):

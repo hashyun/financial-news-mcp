@@ -68,10 +68,12 @@ class TailFit:
     n_clusters: int = 0
     decluster_runs: int = 0
     pooled_params: bool = False  # True if (xi, beta) were borrowed from a pooled fit
+    rate: float | None = None  # exceedance probability if it is not n_exc / n (shrunk or modelled)
+    shrink: dict | None = None  # partial-pooling details (pooling.py); None for a plain fit
 
     @property
     def zeta(self) -> float:
-        return self.n_exc / self.n
+        return self.n_exc / self.n if self.rate is None else float(self.rate)
 
     @property
     def xi(self) -> float:
@@ -123,10 +125,18 @@ def fit_pot(
     """Fit the POT model to a loss series.
 
     ``threshold`` is used if given, otherwise the empirical ``quantile``.
-    ``decluster_runs > 0`` fits the GPD to runs-declustered cluster maxima;
-    the exceedance probability still counts every exceedance, because VaR here
-    is a quantile of the one-period marginal distribution, not a return level
-    of cluster maxima.
+    ``decluster_runs > 0`` fits the GPD to runs-declustered cluster maxima
+    while the exceedance probability still counts every exceedance.
+
+    Warning - do not use the declustered fit for marginal VaR / ES.  A cluster
+    maximum is the largest of several exceedances, so its excess is
+    stochastically larger than a typical exceedance unless the threshold is
+    high enough for clusters to be genuine and well separated.  Combined with
+    the all-exceedance rate the quantile is biased upward: in the coverage
+    study (README) the nominal 95% interval for VaR 99% built this way covered
+    the truth 4% of the time on iid data.  The option is kept for return-level
+    style questions about cluster maxima and for the extremal-index
+    diagnostic, not for the risk figures in the report.
     """
     x = np.asarray(losses, dtype=float)
     x = x[np.isfinite(x)]

@@ -1,18 +1,21 @@
 # 설정 예시. 적지 않은 항목은 src/tail_risk_allocation/config.py 의 기본값을 쓴다.
-# 실행: python -m tail_risk_allocation report --config examples/config.example.yaml
+# 실행: python -m tail_risk_allocation report --config examples/config.example.yaml --json out/latest.json
+# v1 에서 쓰던 키는 그대로 동작한다 (threshold_method: stability, vol_model: garch, tree.criterion: bic 등).
 data:
   source: yahoo            # yahoo | fdr | csv | synthetic
   start: "2005-01-01"
   cache_dir: data
   # path: data/prices.csv  # source: csv 일 때. 첫 열 날짜, 나머지 열은 ticker 또는 name
+  async_method: lag        # lag | none. close: us 로 표시한 자산을 하루 늦춰 한국 장 마감에 맞춘다
   assets:                  # class 는 60/40 기준선에만 쓰인다 (equity | bond | alt)
-    - {name: KOSPI, ticker: "^KS11", class: equity}
-    - {name: SP500, ticker: "^GSPC", class: equity}
-    - {name: UST_7_10Y, ticker: IEF, class: bond}
-    - {name: UST_20Y, ticker: TLT, class: bond}
-    - {name: GOLD, ticker: GLD, class: alt}
+    - {name: KOSPI, ticker: "^KS11", class: equity, close: kr}
+    - {name: SP500, ticker: "^GSPC", class: equity, close: us}
+    - {name: UST_7_10Y, ticker: IEF, class: bond, close: us}
+    - {name: UST_20Y, ticker: TLT, class: bond, close: us}
+    - {name: GOLD, ticker: GLD, class: alt, close: us}
     # 원화 채권을 넣으려면 (상장일이 늦어 표본이 짧아진다):
-    # - {name: KTB_10Y, ticker: "148070.KS", class: bond}
+    # - {name: KTB_10Y, ticker: "148070.KS", class: bond, close: kr}
+    # 한국에 상장된 해외 ETF(예: 360750.KS)는 한국 장에 마감하므로 close: kr 이다.
 
 epu:
   source: fred             # fred | csv
@@ -29,17 +32,37 @@ regimes:
 
 evt:
   levels: [0.99, 0.995]
-  threshold_method: stability   # stability | quantile
-  threshold_quantile: 0.90
+  threshold_method: forward_stop  # forward_stop | strong_stop | quantile | stability(v1 휴리스틱)
+  threshold_alpha: 0.10           # ForwardStop 수준
+  threshold_bootstrap: 200        # 후보 임계값마다 적합도 검정에 쓰는 모수적 부트스트랩 횟수
+  threshold_quantile: 0.90        # quantile 방식의 분위수, 그리고 후보가 모두 기각됐을 때 쓰는 값
   threshold_min_exceedances: 100  # 후보 임계값이 전체 표본에서 남겨야 하는 초과 관측 수
-  min_exceedances: 25             # 국면별 최소 초과 관측 수 (모자라면 전체 표본 모수를 빌려 쓴다)
+  min_exceedances: 25             # 국면 단독 추정의 최소 초과 관측 수 (모자라면 전체 표본 모수를 빌린다)
   lr_bootstrap: 200
-  vol_model: garch              # 조건부 EVT 표에 쓰는 변동성 필터 (garch | ewma)
+  shift_tests: 199                # 순환이동 p값 계산 횟수 (0 이면 끔)
+  vol_model: ar1_garch            # 조건부 EVT 필터 (ar1_garch | ar1_garch_t | garch | ewma)
+
+# 부분 풀링 강도. 비워 두면 워크포워드 예측 점수로 고른다.
+# pooling:
+#   lam_gpd: 100     # GPD 모수에 빌려 오는 초과 관측 수 (0 = 국면 단독, .inf = 국면 구분 안 함)
+#   lam_rate: 25     # 초과확률에 빌려 오는 초과 관측 수
+
+tree:
+  criterion: permutation   # permutation | bic | lrt
+  permutation: shift       # shift(시계열용) | shuffle
+  honest: false            # true 면 표본 절반으로 분할을 고르고 나머지로 추정
+
+scenarios:
+  engine: fhs              # fhs | t_copula (리포트에는 둘의 ES 를 나란히 싣는다)
 
 allocation:
   level: 0.975
   lower: 0.0
-  upper: 0.40                   # min-CVaR 자산별 상한
+  upper: 0.40                   # 최소 CVaR (자산별 상한) 의 상한
+  min_effective_fraction: 0.8   # 최소 CVaR (분산 제약): 유효 자산 수 >= 자산 수 x 이 값
+  max_turnover: 0.20            # 한 번에 옮기는 양방향 회전율 상한
+  turnover_band: 0.02           # 전체 이동이 이보다 작으면 그대로 둔다
+  # previous_weights: {KOSPI: 0.1, SP500: 0.1, UST_7_10Y: 0.4, UST_20Y: 0.25, GOLD: 0.15}
   # budgets: {KOSPI: 0.3, SP500: 0.3, UST_7_10Y: 0.15, UST_20Y: 0.15, GOLD: 0.1}
 
 backtest:

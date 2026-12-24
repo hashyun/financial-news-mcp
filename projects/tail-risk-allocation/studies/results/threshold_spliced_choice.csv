@@ -1,0 +1,8 @@
+rule,too low (< p0 - 2 steps),within 2 steps of p0,too high (> p0 + 2 steps),all rejected,median chosen
+ForwardStop a=0.05,0.758,0.226,0.016,0.0,0.85
+ForwardStop a=0.10,0.636,0.314,0.05,0.014,0.8625
+ForwardStop a=0.20,0.44,0.464,0.096,0.066,0.875
+ForwardStop a=0.10 (CvM),0.604,0.338,0.058,0.014,0.8625
+ForwardStop a=0.10 (NC score test),0.756,0.15,0.094,0.0,0.8250000000000001
+StrongStop a=0.10,0.992,0.008,0.0,0.0,0.8250000000000001
+v1 heuristic z=2.5,0.812,0.17,0.018,0.0,0.8375

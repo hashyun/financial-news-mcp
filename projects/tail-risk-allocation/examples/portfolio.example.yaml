@@ -4,7 +4,7 @@
 # ticker     : 실데이터 실행 때 쓰는 티커 (Yahoo 표기 예: 069500.KS). CASH 는 수익률 0 으로 처리.
 # value      : 평가금액 (base_currency 기준). 합이 1 인 비중을 적어도 된다.
 # demo_asset : --demo 실행 때 대신 쓰는 합성 자산 이름
-#              (KR_EQ, US_EQ, KR_BOND, US_BOND, GOLD, KR_STOCK). 실데이터 실행에는 쓰이지 않는다.
+#              (KR_EQ, US_EQ, KR_BOND, US_BOND, CREDIT, GOLD, KR_STOCK). 실데이터 실행에는 쓰이지 않는다.
 base_currency: KRW
 holdings:
   - name: 국내 대형주 ETF
