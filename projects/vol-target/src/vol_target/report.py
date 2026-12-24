@@ -371,7 +371,9 @@ def build_report(pf: Portfolio, prices: dict[str, pd.DataFrame] | None = None, r
         targets["loss_scale"] = targets["loss_factor"] * sm["scale_vol"]
         targets["loss_budgeted"] = targets["loss_factor"] * sm["budget_vol"]
     if not sm["budget_reached"]:
-        notes.append(f"B 제안: 상한 때문에 목표 변동성 {100 * targets['applied']:.1f}% 에 못 미친다 (도달 {100 * sm['budget_vol']:.1f}%).")
+        notes.append(f"B 제안: 상한 때문에 목표 변동성 {100 * targets['applied']:.1f}% 에 못 미친다 (도달 {100 * sm['budget_vol']:.1f}%). "
+                     "위험예산 비율을 지키는 범위에서의 한계다. 위험자산 합 상한이 걸리면 풀이가 '자본 비중 = 위험예산' 점에서 멈추고 "
+                     "실제 위험기여도 예산에서 벗어난다 (위 표의 'B 위험기여' 열). 예산을 포기하고 변동성 큰 자산을 늘리면 목표에 닿을 수 있다.")
     if sm["budget_max_gap"] > 0.02:
         capped = [t for t, c in sizing.table["budget_at_cap"].items() if c]
         notes.append(f"B 제안: 종목 상한에 걸린 종목({', '.join(capped) or '없음'}) 때문에 실제 위험기여가 목표 예산과 최대 {100 * sm['budget_max_gap']:.0f}%p 다르다.")

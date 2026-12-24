@@ -275,7 +275,7 @@ def build_report(cfg: Mapping[str, Any], demo: bool = False, today: Any = None) 
         warnings.append(f"시뮬레이션 표본이 {len(daily)}일로 짧다 (보유기간 {h_days}일). ES 를 믿기 어렵다.")
     sims = sim.simulate_regimes(
         daily, pcas, labels, h_days, min_regime_days=int(sc.get("min_regime_days", 250)),
-        n_paths=int(sc.get("n_paths", 4000)), block=float(sc.get("block_days", 5)), seed=int(sc.get("seed", 7)),
+        n_paths=int(sc.get("n_paths", 20000)), block=float(sc.get("block_days", 5)), seed=int(sc.get("seed", 7)),
         vol_mode=str(sc.get("vol_mode", "blend")), lam=float(sc.get("ewma_lambda", 0.94)),
         equity_drift=float(sc.get("equity_expected_return", 0.0)) * horizon,
     )
@@ -318,7 +318,7 @@ def build_report(cfg: Mapping[str, Any], demo: bool = False, today: Any = None) 
     es_limit = float(cfg["es_limit"]) if cfg.get("es_limit") is not None else limit
     es_level = float(cfg.get("es_level", 0.95))
     cmode = str(sc.get("constraint", "worst"))
-    constraint = {"worst": [sim.HEDGE, sim.COMOVE], "current": [regime_now if regime_now in (sim.HEDGE, sim.COMOVE) else sim.POOLED], "pooled": [sim.POOLED],
+    constraint = {"worst": [sim.HEDGE, sim.COMOVE, sim.POOLED], "current": [regime_now if regime_now in (sim.HEDGE, sim.COMOVE) else sim.POOLED], "pooled": [sim.POOLED],
                   sim.HEDGE: [sim.HEDGE], sim.COMOVE: [sim.COMOVE]}.get(cmode)
     if constraint is None:
         raise ValueError("simulation.constraint must be worst | current | pooled | hedge | comove")
@@ -354,7 +354,7 @@ def build_report(cfg: Mapping[str, Any], demo: bool = False, today: Any = None) 
         return float(np.corrcoef(legs3[0], legs3[2])[0, 1])
 
     sim_info = {
-        "n_paths": int(sc.get("n_paths", 4000)), "horizon_days": h_days, "block_days": float(sc.get("block_days", 5)),
+        "n_paths": int(sc.get("n_paths", 20000)), "horizon_days": h_days, "block_days": float(sc.get("block_days", 5)),
         "vol_mode": str(sc.get("vol_mode", "blend")), "n_days": int(len(daily)),
         "start": daily.index[0], "end": daily.index[-1], "regime_now": regime_now, "regime_window": rwin,
         "regime_corr_now": float(proxy_roll.iloc[-1]) if len(proxy_roll) else np.nan,
@@ -619,6 +619,9 @@ def render_markdown(r: ReportData) -> str:
     o.append(f"- 채권 묶음 듀레이션 {m.duration:.1f}, 컨벡시티 {m.convexity:.0f} (채권 안에서 장기 비중 {m.long_share * 100:.0f}%), "
              f"금리 불변 시 채권 묶음 {r.horizon:g}년 수익률 {_pct(m.carry)}")
     o.append(f"- 시나리오 최악: {m.worst_scenario} → 전체 {_pct(m.worst_loss, 1)} (한도 -{r.loss_limit * 100:.0f}%)")
+    o.append("- 제안 비중에는 시뮬레이션 표본오차가 있다. 난수 seed 만 바꿔도 최소 채권 비중이 1~2%p, 채권 안 장기 비중이 "
+             "5~10%p 달라질 수 있다 (경로 4천 개 기준 측정, 2만 개로 늘리면 줄어든다). 한도 사용률이 1.00 에 붙어 있으면 "
+             "한도와 통계적으로 구분되지 않으니 1~2%p 여유를 두고 읽는다.")
     o.append("")
     o.append("손으로 적은 결합 시나리오 (대조용, 확률 없음):")
     o.append("")

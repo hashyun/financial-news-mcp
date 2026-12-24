@@ -77,7 +77,7 @@ tradeoff:
 
 # 결합 시뮬레이션 (주식 수익률 + 금리 곡선 변화 + 환율)
 simulation:
-  n_paths: 4000
+  n_paths: 20000
   block_days: 5          # stationary bootstrap 평균 구간 길이(영업일). 한국·미국 시차 때문에 2 이상을 권한다.
                          # 길게 잡으면 며칠짜리 지속성이 남지만 국면 표본이 짧을 때 누적 상관이 표본 잡음에 휘둘린다
   vol_mode: blend        # none(그대로 다시 뽑기) | current | longrun | blend (EWMA 표준화 잔차 x 목표 변동성)
