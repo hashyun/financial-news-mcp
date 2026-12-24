@@ -71,6 +71,11 @@ def ledoit_wolf(returns: pd.DataFrame, target: str = "constant_correlation") -> 
 
     Both estimators use the 1/T sample covariance, as in the papers.
     """
+    flat = [str(c) for c in returns.columns if not float(returns[c].std(ddof=0)) > 0.0]
+    if flat and target == "constant_correlation":
+        # 분산이 0 인 열이 있으면 상관이 정의되지 않아 목표 행렬 전체가 NaN 이 된다.
+        raise ValueError("추정 창에서 수익률 분산이 0 인 종목이 있어 상관 목표 축소를 쓸 수 없다: "
+                         + ", ".join(flat) + ". 시세가 멈춘 종목을 빼거나 risk.shrinkage 를 identity 로 바꾼다")
     if target == "constant_correlation":
         cov, s = lw_constant_correlation(returns.to_numpy())
     elif target == "identity":

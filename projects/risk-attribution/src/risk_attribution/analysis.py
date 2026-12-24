@@ -211,6 +211,13 @@ def load_market(cfg: PortfolioConfig, extra: dict[str, str | None] | None = None
             warn(f"헤지 수단 {hedge_ticker} 시세를 받지 못해 벤치마크를 지수 대용으로 썼다 ({err})")
             hedge_ticker, hedge_kind = bench, "index"
 
+    # 벤치마크(기준 시장) 휴장일의 행은 뺀다. 남겨 두면 그날 국내 종목이 직전 가격으로 채워져 0% 수익률이
+    # 끼어들고 변동성이 낮게 잡힌다. 그날의 해외 종목·환율 움직임은 다음 거래일 수익률에 합쳐진다.
+    open_days = prices[bench].notna()
+    if not open_days.all():
+        dropped = int((~open_days).sum())
+        prices = prices.loc[open_days]
+        notes.append(f"벤치마크 휴장일 {dropped}일은 표본에서 뺐다 (해외 자산의 그날 수익률은 다음 거래일에 합산)")
     gaps = long_gaps(prices)
     if gaps:
         warn("시세가 6거래일 이상 비어 있던 구간이 있다 (거래정지 등). 공백은 직전 가격으로 채우고 재개일 수익률은 "
@@ -254,7 +261,15 @@ def load_market(cfg: PortfolioConfig, extra: dict[str, str | None] | None = None
 
 def initial_weights(market: Market) -> tuple[pd.Series, float, float | None]:
     """Current weights from the config, on the market's ticker list (what-if additions get zero)."""
-    weights, cash, value = resolve_weights(market.cfg, market.last_base_price)
+    import warnings as _warnings
+    with _warnings.catch_warnings(record=True) as caught:
+        _warnings.simplefilter("always")
+        weights, cash, value = resolve_weights(market.cfg, market.last_base_price)
+    for w in caught:
+        msg = str(w.message)
+        if msg not in market.warnings:
+            market.notes.append(msg)
+            market.warnings.append(msg)
     return weights.reindex(market.tickers).fillna(0.0), cash, value
 
 

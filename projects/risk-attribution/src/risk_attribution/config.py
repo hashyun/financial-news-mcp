@@ -298,6 +298,10 @@ def resolve_weights(cfg: PortfolioConfig, last_prices: pd.Series) -> tuple[pd.Se
     total = float(raw.sum())
     if not total > 0:
         raise ValueError("total portfolio weight/value must be positive")
+    if cfg.holdings[0].weight is not None and abs(total - 1.0) > 0.01:
+        import warnings as _warnings
+        _warnings.warn(f"보유 비중의 합이 {total:.3f} 이라 1 이 되게 다시 나눴다. 남는 부분이 현금이면 CASH 행을 적어야 "
+                       "위험 수치가 부풀지 않는다", UserWarning, stacklevel=2)
     w = raw / total
     cash = float(w.get(CASH, 0.0))
     return w.drop(CASH, errors="ignore"), cash, value

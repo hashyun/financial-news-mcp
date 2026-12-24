@@ -50,3 +50,22 @@ def test_share_trade_json_does_not_reveal_portfolio_value(tmp_path):
             assert round(tr[k], 3) == tr[k]
     for h in d["signals"]["holdings"].values():
         assert all(round(x, 3) == x for x in h["weight"])
+
+
+def test_zero_variance_column_raises_named_error():
+    import pytest
+    from risk_attribution.covariance import ledoit_wolf
+    rng = np.random.default_rng(1)
+    df = pd.DataFrame({"A": rng.standard_normal(200) * 0.01, "FLAT": 0.0})
+    with pytest.raises(ValueError, match="FLAT"):
+        ledoit_wolf(df)
+    cov, _ = ledoit_wolf(df, target="identity")
+    assert np.isfinite(cov.to_numpy()).all()
+
+
+def test_weights_not_summing_to_one_warn():
+    import pytest
+    from risk_attribution.config import parse_portfolio, resolve_weights
+    cfg = parse_portfolio({"benchmark": "B", "holdings": [{"ticker": "K1", "weight": 0.3}, {"ticker": "K2", "weight": 0.3}]})
+    with pytest.warns(UserWarning, match="합이 0.600"):
+        resolve_weights(cfg, pd.Series({"K1": 1.0, "K2": 1.0}))
