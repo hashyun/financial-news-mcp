@@ -19,6 +19,15 @@ def _frames(sig):
         "target": sig.target.target,
         "held": sig.holding.held,
         "hedge": sig.hedge,
+        # v2 에서 더한 것: 선행·동행 합성지수, HMM 필터 확률과 전망, 모형 불일치, 틸트 축소, 위험 예산
+        "leading": sig.regime.leading,
+        "coincident": sig.regime.coincident,
+        "hmm": sig.model.probs,
+        "hmm_forecast": sig.model.forecast,
+        "disagreement": sig.disagreement,
+        "tilt_scale": sig.target.tilt_scale.to_frame(),
+        "risk_scale": sig.target.risk_scale.to_frame(),
+        "trend_score": sig.target.trend_score,
     }
 
 
@@ -46,6 +55,8 @@ def test_perturbing_the_future_does_not_change_past_signals(raw, cfg, rebuild, s
     assert not np.allclose(after.to_numpy(), changed.target.target.loc[after.index].to_numpy())
     assert not np.allclose(signals.regime.probs.loc[after.index].to_numpy(),
                            changed.regime.probs.loc[after.index].to_numpy())
+    assert not np.allclose(signals.model.probs.loc[after.index].to_numpy(),
+                           changed.model.probs.loc[after.index].to_numpy())
 
 
 def test_perturbing_the_latest_known_data_does_change_the_signal(raw, cfg, rebuild, signals):
@@ -60,14 +71,14 @@ def test_perturbing_the_latest_known_data_does_change_the_signal(raw, cfg, rebui
     before = T - pd.offsets.MonthEnd(1)
     pd.testing.assert_frame_equal(changed.regime.probs.loc[:before], signals.regime.probs.loc[:before])
 
-    # T월 가격을 반 토막 내면 추세 점수 1이던 자산의 T 시점 비중이 줄어든다 (이동평균 아래로 내려가므로)
+    # T월 가격을 반 토막 내면 추세 점수 1이던 자산의 T 시점 점수와 비중이 줄어든다 (이동평균 아래로 내려가므로)
     score = signals.target.trend_score.loc[T]
     ticker = next(t for t in cfg.tickers if t != cfg.cash and score[t] == 1.0 and signals.target.target.loc[T, t] > 0)
     daily2 = daily.copy()
     month = (daily2.index > before) & (daily2.index <= T)
     daily2.loc[month, ticker] = daily2.loc[month, ticker] * 0.5
     crashed = rebuild(daily2, macro)
-    assert crashed.target.trend_score.loc[T, ticker] == 0.5
+    assert crashed.target.trend_score.loc[T, ticker] <= 0.5
     assert crashed.target.target.loc[T, ticker] < signals.target.target.loc[T, ticker]
     pd.testing.assert_frame_equal(crashed.target.target.loc[:before], signals.target.target.loc[:before])
 

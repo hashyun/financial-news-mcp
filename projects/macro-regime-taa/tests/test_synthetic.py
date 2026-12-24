@@ -1,5 +1,6 @@
 import numpy as np
 import pandas as pd
+import pytest
 
 from macro_regime_taa.data.prices import load_prices, to_month_end
 from macro_regime_taa.data.synthetic import simulate_world, synthetic_macro, synthetic_prices
@@ -26,7 +27,8 @@ def test_macro_levels_are_complete_and_positive(cfg):
     macro = synthetic_macro(cfg.indicators, world, SEED)
     assert list(macro.columns) == [s.id for s in cfg.indicators]
     assert macro.notna().all().all()
-    assert (macro > 0).all().all()
+    spreads = [s.id for s in cfg.indicators if s.signal == "level"]  # 금리차는 음수가 될 수 있다
+    assert (macro.drop(columns=spreads) > 0).all().all()
     assert macro.index.equals(world.months)
 
 
@@ -56,3 +58,41 @@ def test_index_tracker_follows_benchmark():
 def test_all_four_regimes_occur():
     labels = simulate_world(END, SEED).labels()
     assert set(labels.unique()) == {"goldilocks", "reflation", "stagflation", "deflation"}
+
+
+# --------------------------------------------------------------------------- 세계 v2 의 정형화된 사실
+
+
+def test_world_does_not_depend_on_the_end_date(cfg):
+    """종료일을 늘려도 앞부분은 그대로다 (난수 흐름을 용도별로 나눴다)."""
+    short, long = simulate_world("2020-12-31", SEED), simulate_world(END, SEED)
+    n = len(short.months)
+    pd.testing.assert_series_equal(short.growth_state, long.growth_state.iloc[:n])
+    pd.testing.assert_series_equal(short.inflation_factor, long.inflation_factor.iloc[:n])
+    a = synthetic_macro(cfg.indicators, short, SEED)
+    b = synthetic_macro(cfg.indicators, long, SEED)
+    pd.testing.assert_frame_equal(a, b.iloc[:n])
+    pa = synthetic_prices(["SPY", "TLT", "KRW=X"], short, SEED)
+    pb = synthetic_prices(["SPY", "TLT", "KRW=X"], long, SEED)
+    pd.testing.assert_frame_equal(pa, pb.loc[: pa.index[-1]])
+
+
+def test_risk_premia_over_cash_are_positive_on_average():
+    """모든 위험자산의 무조건부 프리미엄이 양수다 (주식 > 중기국채 > 0). v1 세계는 중기국채가 현금보다 낮았다."""
+    excess = []
+    for seed in range(1, 13):
+        world = simulate_world(END, seed)
+        monthly = to_month_end(synthetic_prices(["SPY", "IEF", "TLT", "TIP", "GLD", "DBC", "BIL"], world, seed)).pct_change().dropna()
+        excess.append(monthly.drop(columns="BIL").sub(monthly["BIL"], axis=0).mean() * 12)
+    mean = pd.DataFrame(excess).mean()
+    assert (mean > 0).all()
+    assert mean["SPY"] > mean["IEF"] > 0.005 and mean["TLT"] > mean["IEF"]
+    assert 0.02 < mean["SPY"] < 0.09
+
+
+def test_volatility_clusters_and_tails_are_fat():
+    world = simulate_world(END, SEED)
+    daily = synthetic_prices(["SPY"], world, SEED)["SPY"].pct_change().dropna()
+    assert daily.kurt() > 1.0  # 정규분포면 0
+    assert daily.abs().autocorr(1) > 0.05  # 변동성 군집
+    assert np.mean(world.vol_mult**2) == pytest.approx(1.0, abs=0.35)

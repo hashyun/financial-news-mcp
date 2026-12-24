@@ -232,3 +232,77 @@ def test_macro_csv_source(cfg, tmp_path):
     frame.drop(columns="kr_cpi").to_csv(tmp_path / "macro.csv")
     with pytest.raises(DataError, match="kr_cpi"):
         load_macro(cfg.indicators, "2020-01-01", source="csv", csv_dir=tmp_path)
+    # 선택 지표(v2 에서 더한 것)의 열이 없으면 경고만 하고 빈 열로 둔다: v1 때 만든 CSV 가 그대로 읽힌다
+    optional = [s.id for s in cfg.indicators if s.optional]
+    frame.drop(columns=optional).to_csv(tmp_path / "macro.csv")
+    with pytest.warns(UserWarning, match="us_slope"):
+        old = load_macro(cfg.indicators, "2020-01-01", source="csv", csv_dir=tmp_path)
+    assert old[optional].isna().all().all() and old["us_indpro"].notna().all()
+
+
+# --------------------------------------------------------------------------- v2: 일간 계열, 금리차, 선택 지표
+
+
+def test_to_reference_month_takes_last_valid_value_per_column():
+    """일간 계열과 월간 계열을 한 표에 합쳐도 열마다 그 달의 마지막 유효 값을 쓴다."""
+    daily = pd.Series([1.0, 1.1, np.nan, 2.0, 2.2], index=pd.to_datetime(
+        ["2026-01-29", "2026-01-30", "2026-01-31", "2026-02-26", "2026-02-27"]))  # 1/31 은 휴일('.' -> NaN)
+    monthly = pd.Series([100.0, 101.0], index=pd.to_datetime(["2026-01-01", "2026-02-01"]))
+    out = to_reference_month(pd.DataFrame({"spread": daily, "index": monthly}))
+    assert list(out.index) == list(pd.to_datetime(["2026-01-31", "2026-02-28"]))
+    assert out["spread"].tolist() == [1.1, 2.2]  # NaN 이 아니라 1/30 의 값
+    assert out["index"].tolist() == [100.0, 101.0]  # 월초 날짜의 월간 값이 일간 행에 밀려 사라지지 않는다
+    gap = to_reference_month(pd.Series([1.0, 3.0], index=pd.to_datetime(["2026-01-15", "2026-03-15"])).to_frame("x"))
+    assert len(gap) == 3 and np.isnan(gap["x"].iloc[1])  # 빠진 달은 NaN 으로 채운 연속 색인
+
+
+def _ind(cfg, name):
+    return next(s for s in cfg.indicators if s.id == name)
+
+
+def test_spread_indicator_is_the_difference_of_two_series(cfg, monkeypatch):
+    calls = []
+
+    def fake_ecos(stat_code, items, start, end=None, api_key=None):
+        calls.append((stat_code, tuple(items)))
+        idx = pd.to_datetime(["2026-01-01", "2026-02-01", "2026-03-01"])
+        level = {"5050000": [3.0, 3.2, 3.1], "5020000": [2.6, 2.5, 2.9]}[items[0]]
+        return pd.Series(level, index=idx)
+
+    monkeypatch.setattr(macro_mod, "fetch_ecos", fake_ecos)
+    spec = _ind(cfg, "kr_slope")
+    series = macro_mod._fetch_spec(spec, "2026-01-01", None)
+    assert calls == [(spec.series, spec.items), (spec.minus_series, spec.minus_items)]
+    assert series.tolist() == pytest.approx([0.4, 0.7, 0.2])  # 10년 - 3년
+    assert series.index[0] == pd.Timestamp("2026-01-31")
+
+
+def test_optional_indicator_failure_is_a_warning_and_core_failure_is_an_error(cfg, monkeypatch):
+    def fake_fred(series_id, start, end=None, api_key=None):
+        if series_id in ("T10Y3M", "INDPRO"):
+            raise DataError(f"FRED {series_id}: HTTP 400")
+        return pd.Series([1.0, 2.0], index=pd.to_datetime(["2026-01-01", "2026-02-01"]))
+
+    monkeypatch.setattr(macro_mod, "fetch_fred", fake_fred)
+    slope = _ind(cfg, "us_slope")
+    assert slope.optional
+    with pytest.warns(UserWarning, match="us_slope"):
+        frame = load_macro([slope, _ind(cfg, "us_credit")], "2026-01-01", source="api", use_cache=False)
+    assert frame["us_slope"].isna().all() and frame["us_credit"].notna().all()  # 빈 열로 남고 나머지는 받는다
+    core = _ind(cfg, "us_indpro")
+    assert not core.optional
+    with pytest.raises(DataError, match="INDPRO"):  # 핵심 지표는 조용히 넘기지 않는다
+        load_macro([core], "2026-01-01", source="api", use_cache=False)
+
+
+def test_missing_optional_indicator_drops_out_of_the_regime_with_a_warning(cfg, raw):
+    from macro_regime_taa.pipeline import assemble, build_signals
+
+    daily, macro = raw
+    broken = macro.copy()
+    broken["kr_slope"] = np.nan  # 코드가 틀려 못 받은 경우
+    data = assemble(daily, broken, cfg, cfg.data.synthetic_end)
+    assert any("한국 국고채 금리차" in w and "빠집니다" in w for w in data.warnings)
+    signals = build_signals(data, cfg)
+    assert signals.regime.probs.loc[data.as_of].notna().all()  # 나머지 지표로 계산은 된다
+    assert signals.target.target.loc[data.as_of].sum() == pytest.approx(1.0)

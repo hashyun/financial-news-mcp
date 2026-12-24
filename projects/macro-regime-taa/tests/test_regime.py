@@ -152,7 +152,10 @@ def test_drivers_add_up_to_the_composite(cfg, signals, data):
         total = table.loc[table["dimension"] == dim, "contribution"].sum()
         assert total == pytest.approx(signals.regime.composite.loc[data.as_of, dim])
     assert table["ref_month"].notna().all()
-    assert (table["ref_month"] < data.as_of).all()  # 기준월은 항상 기준일보다 앞선다
+    lag = pd.Series({s.id: s.lag_months for s in cfg.indicators})
+    # 발표 시차가 있는 지표의 기준월은 기준일보다 앞서고, 시장 가격 지표(시차 0)는 기준일과 같다
+    assert (table.loc[lag[lag > 0].index, "ref_month"] < data.as_of).all()
+    assert (table.loc[lag[lag == 0].index, "ref_month"] == data.as_of).all()
 
 
 def test_classifier_recovers_the_hidden_synthetic_regime(signals, data):

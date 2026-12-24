@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "macro-regime-taa"
-version = "0.1.0"
+version = "0.2.0"
 description = "성장·물가 국면 분류, 전술적 자산배분(TAA) 비중, KOSPI 기준 조건부 헤지 신호를 월 1회 산출하는 도구"
 readme = "README.md"
 requires-python = ">=3.10"

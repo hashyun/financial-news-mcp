@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import pytest
 
-from macro_regime_taa.config import DEMO_OVERRIDES, load_config
+from macro_regime_taa.config import DEMO_OVERRIDES, deep_merge, load_config
 from macro_regime_taa.data.macro import load_macro
 from macro_regime_taa.data.prices import load_prices
 from macro_regime_taa.pipeline import assemble, build_signals, load_market_data
@@ -13,6 +13,17 @@ from macro_regime_taa.pipeline import assemble, build_signals, load_market_data
 @pytest.fixture(scope="session")
 def cfg():
     return load_config(None, DEMO_OVERRIDES)
+
+
+@pytest.fixture(scope="session")
+def cfg_stacked():
+    """v1 방식 (추세·카나리아를 차례로 곱하고 한 번에 리밸런싱)."""
+    return load_config(None, deep_merge(DEMO_OVERRIDES, {"taa": {"method": "stacked", "trade_fraction": 1.0}}))
+
+
+@pytest.fixture(scope="session")
+def signals_stacked(data, cfg_stacked):
+    return build_signals(data, cfg_stacked)
 
 
 @pytest.fixture(scope="session")

@@ -22,7 +22,14 @@ benchmark:
   name: KOSPI
 
 universe:
-  cash: BIL                  # 추세·카나리아로 빠진 비중이 가는 곳
+  cash: BIL                  # 위험 예산을 줄일 때 비중이 가는 곳. cash_options 의 다른 티커로 바꿀 수 있다
+  # 현금 자산 선택지. universe.cash 에 여기 있는 티커를 적으면 assets 의 role=cash 항목이 그 티커로 바뀐다
+  # (전략 비중은 그대로). 명령행에서는 --cash <티커>.
+  #   BIL        달러 단기국채. 원화 기준으로는 환율만큼 움직인다 (무위험이 아니다).
+  #   153130.KS  국내 상장 단기채 ETF. 종목코드 미확인 — 직접 확인 필요. 상장일 이후로만 검증 구간이 잡힌다.
+  cash_options:
+    - {ticker: BIL,         name: 미국 단기국채,                 currency: USD}
+    - {ticker: "153130.KS", name: "국내 단기채 ETF (코드 미확인)", currency: KRW}
   canary: [EEM, BND]         # Keller & Keuning (2018)의 VWO·BND 조합에서 VWO만 EEM으로 대체
   assets:
     - {ticker: SPY,       name: 미국 주식,       asset_class: equity,    role: risky,     currency: USD, strategic_weight: 0.20}
@@ -37,17 +44,29 @@ universe:
     - {ticker: BIL,       name: 미국 단기국채,   asset_class: cash,      role: cash,      currency: USD, strategic_weight: 0.08}
 
 macro:
-  # lag_months: 기준월 t의 값은 t + lag_months 월말부터 쓸 수 있다고 본다 (발표 시차).
+  # lag_months: 기준월 t의 값은 t + lag_months 월말부터 쓸 수 있다고 본다 (발표 시차). 시장 가격 지표는 0.
   # sign: 값이 오를 때 해당 차원(성장/물가)에 좋은 방향이면 1, 반대면 -1.
-  # transform: yoy(전년동월비 증가율) | diff12(12개월 차분, 비율 지표용) | level(이미 순환변동치인 지표)
+  # transform: yoy(전년동월비 증가율) | diff12(12개월 차분, 비율 지표용) | level(그대로)
+  # signal: momentum(기본. 단기-장기 이동평균) | level(과거 평균 대비 수준. 금리차처럼 수준이 신호인 지표)
+  # timing: leading | coincident | lagging. '방향' 블록과 시차 상관표에서 쓴다.
+  # optional: true 면 내려받기에 실패해도 경고만 하고 그 지표 없이 계산한다.
+  # minus_series / minus_items: 값 = series(items) - minus_series(minus_items). 금리차를 두 금리로 만들 때.
+  #
+  # 코드 확인 상태 (빌드 환경에서는 API 를 한 번도 호출하지 못했다)
+  #   FRED  INDPRO, UNRATE, CPIAUCSL, CPILFESL, T10Y3M, BAA10Y, T10YIE: 널리 쓰이는 계열 코드지만 호출 확인은 못 했다.
+  #   ECOS  통계표·항목 코드 전부 미확인 — 직접 확인 필요: python -m macro_regime_taa ecos-items <통계표코드>
   indicators:
-    - {id: us_indpro,  name: 미국 산업생산,           provider: fred, series: INDPRO,   region: US, dimension: growth,    transform: yoy,    sign: 1,  lag_months: 1, weight: 1.0}
-    - {id: us_unrate,  name: 미국 실업률,             provider: fred, series: UNRATE,   region: US, dimension: growth,    transform: diff12, sign: -1, lag_months: 1, weight: 1.0}
-    - {id: kr_exports, name: 한국 수출(통관),         provider: ecos, series: "901Y118", items: [T002], region: KR, dimension: growth, transform: yoy,   sign: 1, lag_months: 1, weight: 1.0}
-    - {id: kr_leading, name: 한국 선행지수 순환변동치, provider: ecos, series: "901Y067", items: [I16E], region: KR, dimension: growth, transform: level, sign: 1, lag_months: 2, weight: 1.0}
-    - {id: us_cpi,     name: 미국 CPI,                provider: fred, series: CPIAUCSL, region: US, dimension: inflation, transform: yoy,    sign: 1,  lag_months: 1, weight: 1.0}
-    - {id: us_corecpi, name: 미국 근원 CPI,           provider: fred, series: CPILFESL, region: US, dimension: inflation, transform: yoy,    sign: 1,  lag_months: 1, weight: 1.0}
-    - {id: kr_cpi,     name: 한국 CPI,                provider: ecos, series: "901Y009", items: ["0"],  region: KR, dimension: inflation, transform: yoy,   sign: 1, lag_months: 1, weight: 1.0}
+    - {id: us_indpro,    name: 미국 산업생산,           provider: fred, series: INDPRO,   region: US, dimension: growth,    transform: yoy,    sign: 1,  lag_months: 1, weight: 1.0, timing: coincident}
+    - {id: us_unrate,    name: 미국 실업률,             provider: fred, series: UNRATE,   region: US, dimension: growth,    transform: diff12, sign: -1, lag_months: 1, weight: 1.0, timing: lagging}
+    - {id: kr_exports,   name: 한국 수출(통관),         provider: ecos, series: "901Y118", items: [T002], region: KR, dimension: growth, transform: yoy,   sign: 1, lag_months: 1, weight: 1.0, timing: leading}
+    - {id: kr_leading,   name: 한국 선행지수 순환변동치, provider: ecos, series: "901Y067", items: [I16E], region: KR, dimension: growth, transform: level, sign: 1, lag_months: 2, weight: 1.0, timing: leading}
+    - {id: us_slope,     name: 미국 장단기 금리차(10년-3개월), provider: fred, series: T10Y3M, region: US, dimension: growth, transform: level, signal: level, sign: 1,  lag_months: 0, weight: 0.5, timing: leading, optional: true}
+    - {id: us_credit,    name: 미국 신용스프레드(Baa-10년),    provider: fred, series: BAA10Y, region: US, dimension: growth, transform: level, sign: -1, lag_months: 0, weight: 1.0, timing: leading, optional: true}
+    - {id: kr_slope,     name: 한국 국고채 금리차(10년-3년),   provider: ecos, series: "721Y001", items: ["5050000"], minus_series: "721Y001", minus_items: ["5020000"], region: KR, dimension: growth, transform: level, signal: level, sign: 1, lag_months: 0, weight: 0.5, timing: leading, optional: true}
+    - {id: us_cpi,       name: 미국 CPI,                provider: fred, series: CPIAUCSL, region: US, dimension: inflation, transform: yoy,    sign: 1,  lag_months: 1, weight: 1.0, timing: coincident}
+    - {id: us_corecpi,   name: 미국 근원 CPI,           provider: fred, series: CPILFESL, region: US, dimension: inflation, transform: yoy,    sign: 1,  lag_months: 1, weight: 1.0, timing: coincident}
+    - {id: kr_cpi,       name: 한국 CPI,                provider: ecos, series: "901Y009", items: ["0"],  region: KR, dimension: inflation, transform: yoy,   sign: 1, lag_months: 1, weight: 1.0, timing: coincident}
+    - {id: us_breakeven, name: 미국 기대인플레이션(BEI 10년), provider: fred, series: T10YIE, region: US, dimension: inflation, transform: level, sign: 1, lag_months: 0, weight: 1.0, timing: leading, optional: true}
 
 regime:
   momentum_short: 3          # 모멘텀 = 단기 이동평균 - 장기 이동평균 (변환값 기준)
@@ -59,8 +78,26 @@ regime:
   prob_scale: 1.0            # P(상승) = Phi(평활 합성지수 / prob_scale)
   label_switch_margin: 0.05  # 새 국면 확률이 현재 국면보다 이만큼 높아야 라벨을 바꾼다
   max_stale_months: 3        # 발표가 늦어질 때 직전 값을 이 개월 수까지 이어 쓴다
+  direction_window: 3        # '방향' 블록: 평활 합성지수의 이 개월 수 변화를 본다
+  direction_threshold: 0.15  # 변화나 선행-동행 격차가 이보다 작으면 방향이 없다고 본다
+
+model:                       # 교차 확인용 은닉 마르코프 모형 (성장·물가 합성지수에 맞춘 4-상태 Gaussian HMM)
+  enabled: true
+  min_obs: 60                # 첫 추정에 필요한 개월 수
+  refit_every: 12            # 이 개월 수마다 그 시점까지의 자료로 다시 추정 (사이에는 필터만 전진)
+  em_iter_first: 60
+  em_iter_update: 15
+  stay_prior: 2.0            # 전이행렬 사전 믿음: 같은 상태에 머무는 쪽에 더하는 가상 관측 수
+  forecast_horizon: 3        # 전이행렬로 내다보는 개월 수 (리포트의 '방향' 블록)
+  disagreement_shrink: 0.5   # 규칙 기반과 HMM 이 완전히 어긋나면 국면 틸트를 이 비율만큼 줄인다 (0이면 안 줄임)
+
+calibration:                 # 국면 확률 보정 점검 (검증 절)
+  bins: 5                    # 신뢰도 표 구간 수
+  proxy_halfwindow: 3        # 실제 데이터용 사후 판정: 기준월 합성지수의 앞뒤 3개월 가운데 평균
+  min_obs: 36
 
 taa:
+  method: risk_budget        # risk_budget (v2) | stacked (v1: 추세·카나리아를 차례로 곱하고 빠진 몫은 전부 현금)
   tilt_strength: 1.0         # 0이면 국면 틸트 없음
   tilts:                     # 전략 비중에 곱하는 배수. 국면 확률로 가중평균한다.
     goldilocks:  {equity: 1.30, bond: 1.00, tips: 0.80, gold: 0.80, commodity: 0.80, cash: 0.60}
@@ -71,10 +108,19 @@ taa:
     momentum_lookback: 12    # 12-1 모멘텀: P[t-1] / P[t-12] - 1
     momentum_skip: 1
     sma_months: 10
-  canary_strength: 0.5       # 카나리아가 모두 나쁠 때 위험자산을 줄이는 비율 (1이면 전부 현금으로)
+  canary_strength: 0.5       # (stacked 전용) 카나리아가 모두 나쁠 때 위험자산을 줄이는 비율
+  risk_budget:               # (risk_budget 전용)
+    ramp: 1.0                # 추세·카나리아 점수가 1에서 0으로 내려가는 폭 (표준편차 단위)
+    asset_cut: 0.5           # 추세가 가장 나쁜 자산의 상대 비중을 줄이는 최대 비율 (다른 자산으로 간다)
+    max_cut: 0.4             # 현금 외 자산 합계를 줄이는 최대 비율 (현금으로 간다)
+    deadband: 0.2            # 방어 점수가 이보다 작으면 위험 예산을 줄이지 않는다
+    trend_weight: 0.5        # 방어 점수 = 추세 결손과 카나리아의 가중평균
+    canary_weight: 0.5
+    vol_window: 12           # 표준화에 쓰는 월간 수익률 변동성 창 (개월)
   min_weight: 0.0
   max_weight: 0.35           # 현금 자산에는 상한을 두지 않는다
-  turnover_band: 0.05        # 편도 회전율이 이보다 작으면 리밸런싱하지 않는다
+  turnover_band: 0.05        # 목표와의 편도 거리가 이보다 작으면 리밸런싱하지 않는다
+  trade_fraction: 0.5        # 리밸런싱할 때 목표까지 거리 중 이 비율만 거래한다 (1이면 한 번에)
   cost_bps: 10               # 검증용 거래비용 (편도, bp)
 
 hedge:
@@ -91,6 +137,10 @@ hedge:
   min_on_months: 2           # ON이 된 뒤 최소 유지 개월 수
   ratio_min: 0.25            # 권고 헤지 비율 범위 (한국 주식 익스포저 대비)
   ratio_max: 0.75
+  beta_window: 36            # 보유 내역 파일이 있을 때: 벤치마크 대비 베타 추정 창 (개월)
+  beta_min_obs: 12
+  max_notional: 1.0          # 권고 헤지 명목(포트폴리오 평가액 대비)의 상한
 
 portfolio:
   current_weights: null      # 실제 보유 비중 {티커: 비중}. 적으면 "전월 보유" 대신 이 값과 비교한다.
+  file: null                 # 보유 내역 파일 경로 (examples/portfolio.example.yaml 형식). 있으면 헤지 명목을 포트폴리오 베타로 정한다. --portfolio 와 같다.

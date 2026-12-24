@@ -125,7 +125,8 @@ def test_regime_tilt_direction(cfg):
         assert w.sum() == pytest.approx(1.0)
 
 
-def test_trend_filter_moves_weight_to_cash(cfg):
+def test_trend_filter_moves_weight_to_cash(cfg_stacked):
+    cfg = cfg_stacked
     up = target_weights(_prices(cfg), _probs(**NEUTRAL), cfg)
     down = target_weights(_prices(cfg, {"TLT": -0.01}), _probs(**NEUTRAL), cfg)
     assert down.trend_score["TLT"].iloc[-1] == 0.0
@@ -136,7 +137,8 @@ def test_trend_filter_moves_weight_to_cash(cfg):
     assert down.target[others].iloc[-1].to_numpy() == pytest.approx(up.target[others].iloc[-1].to_numpy())
 
 
-def test_trend_score_is_half_when_signals_disagree(cfg):
+def test_trend_score_is_half_when_signals_disagree(cfg_stacked):
+    cfg = cfg_stacked
     # 오래 오르다가 마지막 달에 급락: 12-1 모멘텀(최근 1개월 제외)은 아직 양수, 가격은 10개월 이동평균 아래
     prices = _prices(cfg)
     prices.loc[IDX[-1], "GLD"] *= 0.80
@@ -146,7 +148,8 @@ def test_trend_score_is_half_when_signals_disagree(cfg):
     assert res.trend_score["GLD"].iloc[-1] == 0.5
 
 
-def test_canary_scales_down_risky_assets_only(cfg):
+def test_canary_scales_down_risky_assets_only(cfg_stacked):
+    cfg = cfg_stacked
     good = target_weights(_prices(cfg), _probs(**NEUTRAL), cfg)
     # BND만 하락 추세: 카나리아 2개 중 1개가 나쁨 -> b = 0.5
     bad = target_weights(_prices(cfg, {"BND": -0.01}), _probs(**NEUTRAL), cfg)
@@ -163,24 +166,28 @@ def test_canary_scales_down_risky_assets_only(cfg):
     assert bad.target.iloc[-1].sum() == pytest.approx(1.0)
 
 
-def test_everything_falling_ends_in_cash(cfg):
+def test_everything_falling_ends_in_cash(cfg_stacked):
+    cfg = cfg_stacked
     falling = {t: -0.02 for t in [*cfg.tickers, *cfg.canary] if t != cfg.cash}
     res = target_weights(_prices(cfg, falling), _probs(**NEUTRAL), cfg)
     assert res.target[cfg.cash].iloc[-1] == pytest.approx(1.0)
 
 
-def test_pipeline_weights_respect_constraints(cfg, signals):
+def test_pipeline_weights_respect_constraints(cfg, signals, signals_stacked):
     lo, hi = (np.array(x) for x in cfg.bounds())
-    for frame in (signals.target.target, signals.holding.held):
-        rows = frame.dropna()
-        assert len(rows) > 200
-        assert np.allclose(rows.sum(axis=1), 1.0)
-        assert (rows.to_numpy() >= lo - TOL).all() and (rows.to_numpy() <= hi + TOL).all()
-    assert set(np.unique(signals.target.trend_score.dropna().to_numpy())) <= {0.0, 0.5, 1.0}
+    for sig in (signals, signals_stacked):
+        for frame in (sig.target.target, sig.holding.held):
+            rows = frame.dropna()
+            assert len(rows) > 200
+            assert np.allclose(rows.sum(axis=1), 1.0)
+            assert (rows.to_numpy() >= lo - TOL).all() and (rows.to_numpy() <= hi + TOL).all()
+    assert set(np.unique(signals_stacked.target.trend_score.dropna().to_numpy())) <= {0.0, 0.5, 1.0}
+    scores = signals.target.trend_score.dropna().to_numpy()
+    assert scores.min() >= 0.0 and scores.max() <= 1.0 and len(np.unique(scores)) > 10  # v2 는 연속 점수
 
 
 def test_custom_bounds_are_enforced():
-    raw_over = {"taa": {"max_weight": 0.15, "min_weight": 0.02}}
+    raw_over = {"taa": {"max_weight": 0.15, "min_weight": 0.02, "method": "stacked"}}
     tight = load_config(None, deep_merge(DEMO_OVERRIDES, raw_over))
     res = target_weights(_prices(tight, {"TLT": -0.01}), _probs(goldilocks=1.0), tight)
     last = res.target.iloc[-1]
